@@ -1,0 +1,13 @@
+/build/
+/target/
+/dist/
+*.p12
+*.key
+*.jks
+*.apk
+*.exe
+*.log
+*.pdb
+*.password
+local.properties
+.env
