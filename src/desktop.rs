@@ -104,7 +104,7 @@ fn interactive() -> Result<Vec<String>> {
         )
     };
     let port = loop {
-        let v = ask("Strata host port (press Enter for 8791)")?;
+        let v = ask("Strata host port (press Enter for the desktop default, 47831)")?;
         if v.is_empty() || v.parse::<u16>().is_ok_and(|p| p > 0) {
             break v;
         }
@@ -120,7 +120,16 @@ pub fn run() -> Result<()> {
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
     let host_port = |i| {
         if arg(i).is_empty() {
-            Ok(8791)
+            Ok(
+                if http::call(47831, "GET", "/api/health", &Null).is_ok_and(|v| yes(&v, "ok")) {
+                    47831
+                } else if http::call(8791, "GET", "/api/health", &Null).is_ok_and(|v| yes(&v, "ok"))
+                {
+                    8791
+                } else {
+                    47831
+                },
+            )
         } else {
             arg(i)
                 .parse::<u16>()
@@ -137,13 +146,29 @@ pub fn run() -> Result<()> {
      let mut raw=String::new();std::io::stdin().read_line(&mut raw).map_err(io)?;
      println!("{}",link::request(&code,&parse(&raw)?)?.string())}
  "serve"=>{
-    let bind=addr(arg(1))?;
+    let mut addresses=arg(1).split(',').map(addr).collect::<Result<Vec<_>>>()?;
+    addresses.sort_unstable();
+    addresses.dedup();
     let port=host_port(2)?;
-    let sock=TcpListener::bind(bind).map_err(io)?;
+    let mut listeners=Vec::new();
+    for bind in addresses{
+        match TcpListener::bind(bind){
+            Ok(sock)=>listeners.push((bind,Some(sock))),
+            Err(e) if e.kind()==std::io::ErrorKind::AddrNotAvailable=>{
+                eprintln!("A private network is not yet available. Retrying in the background.");
+                listeners.push((bind,None));
+            }
+            Err(e)=>return Err(io(e)),
+        }
+    }
+    let bind=listeners[0].0;
     let key=key()?;
     let host=host::Host::new(port);
     let count=Arc::new(AtomicUsize::new(0));
-    println!("Strata-Sphere · listening on private port {} · Strata localhost:{port}",bind.port());
+    if listeners.iter().all(|(_,sock)|sock.is_none()){return Err("No selected private network address is available.".into())}
+    for (address,_) in listeners.iter().filter(|(_,sock)|sock.is_some()){
+        println!("Strata-Sphere · listening on private port {} · Strata localhost:{port}",address.port());
+    }
     if guided{
        match http::call(port,"GET","/api/health",&Null){
            Ok(v) if yes(&v,"ok")=>println!("Strata host is online."),
@@ -154,7 +179,16 @@ pub fn run() -> Result<()> {
        }
        println!("Listening. Close the window or press Ctrl+C to disconnect.");
     }else{println!("Run the pair command in a private terminal to show the connection code.");}
-    for stream in sock.incoming(){
+    std::thread::scope(|scope|{
+      for (address,listener) in listeners{
+        let host=host.clone();
+        let count=count.clone();
+        scope.spawn(move||{
+          let sock=if let Some(sock)=listener{sock}else{loop{
+              std::thread::sleep(Duration::from_secs(10));
+              if let Ok(s)=TcpListener::bind(address){break s}
+          }};
+          for stream in sock.incoming(){
        let Ok(stream)=stream else{continue};
        if !stream.peer_addr().is_ok_and(link::private){continue}
        if count.fetch_add(1,Ordering::SeqCst)>=32{count.fetch_sub(1,Ordering::SeqCst);continue}
@@ -164,9 +198,12 @@ pub fn run() -> Result<()> {
            c.fetch_sub(1,Ordering::SeqCst);
        });
        if res.is_err(){count.fetch_sub(1,Ordering::SeqCst);}
-    }
+          }
+        });
+      }
+    });
  }
- _=>println!("Strata-Sphere 0.1.0\n  serve PRIVATE_IP[:38472] [STRATA_PORT]\n  pair PRIVATE_IP[:38472]\n  probe [STRATA_PORT]\n  request   (JSON on stdin, SPHERE_LINK in environment)")
+ _=>println!("Strata-Sphere 0.1.1\n  serve PRIVATE_IP[:38472][,OTHER_IP[:38472]] [STRATA_PORT]\n  pair PRIVATE_IP[:38472]\n  probe [STRATA_PORT]\n  request   (JSON on stdin, SPHERE_LINK in environment)")
  }
     Ok(())
 }

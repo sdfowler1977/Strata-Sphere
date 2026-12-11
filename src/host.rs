@@ -310,7 +310,7 @@ impl Host {
         match op {
             "ping" => Ok(obj(vec![
                 ("protocol", s("sphere1")),
-                ("version", s("0.1.0")),
+                ("version", s("0.1.1")),
             ])),
             "models" => {
                 let v = self.get("/api/native")?;

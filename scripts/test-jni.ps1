@@ -17,9 +17,13 @@ try {
         $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
         $socket.Start()
         $addr = $socket.LocalEndpoint.ToString()
+        $second = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+        $second.Start()
+        $other = $second.LocalEndpoint.ToString()
         $socket.Stop()
+        $second.Stop()
         $env:SPHERE_LINK = & $file pair $addr
-        $child = Start-Process -FilePath $file -ArgumentList 'serve',$addr,'0' -WindowStyle Hidden -PassThru -RedirectStandardOutput "$tmp/$arch.log"
+        $child = Start-Process -FilePath $file -ArgumentList 'serve',"$addr,$other",'0' -WindowStyle Hidden -PassThru -RedirectStandardOutput "$tmp/$arch.log"
         try {
             for($i=0;$i -lt 60;$i++){
                 if((Get-Content "$tmp/$arch.log" -Raw) -match 'listening'){break}
@@ -29,7 +33,10 @@ try {
             $r = '{"op":"ping"}' | & $file request | ConvertFrom-Json
             if($r.protocol -ne 'sphere1'){throw 'Ping failed'}
             & "$Jdk/bin/java.exe" -Xcheck:jni -cp $tmp io.stratasphere.mobile.Sphere "$tmp/sphere.dll"
-            Write-Output "$arch verified"
+            $env:SPHERE_LINK = $env:SPHERE_LINK.Replace($addr,$other)
+            $r = '{"op":"ping"}' | & $file request | ConvertFrom-Json
+            if($r.protocol -ne 'sphere1'){throw 'Alternate route failed'}
+            Write-Output "$arch verified on both routes"
         } finally {
             if(!$child.HasExited){$child.Kill();$child.WaitForExit()}
         }
