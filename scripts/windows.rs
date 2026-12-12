@@ -80,7 +80,7 @@ fn install() -> Result<()> {
         .join(r"Microsoft\Windows\Start Menu\Programs");
     if desktop().is_err() {
         if UPSTREAM.is_empty() {
-            return Err("Run full Strata-Sphere Setup first to install the desktop.".into());
+            return Err("Install Strata Desktop for this Windows account first, or run the full Strata-Sphere setup.".into());
         }
         println!("Installing Strata for this Windows account...");
         let setup = root.join("Strata-0.2.29-windows-x64-setup.exe");
@@ -171,12 +171,28 @@ fn run() -> Result<()> {
             format!("Companion exited with {code}. Check whether another copy is open.").into(),
         );
     }
-    println!("To show private phone codes type pair and press Enter. Do not share them.");
+    println!("On Android, open the menu and choose Remote. Tap Pair beside this computer.");
+    println!("Type pair here and press Enter to show your private links. Anyone with a link can control this computer.");
     for line in io::stdin().lines() {
         if line?.trim().eq_ignore_ascii_case("pair") {
             for ip in &routes {
-                Command::new(&app).args(["pair", ip]).status()?;
+                let address: std::net::Ipv4Addr = ip.parse()?;
+                let network = if address.is_private() {
+                    "Local network"
+                } else {
+                    "Tailscale"
+                };
+                println!("{network}");
+                if !Command::new(&app).args(["pair", ip]).status()?.success() {
+                    return Err("Could not read the private link. Check the companion window and try again.".into());
+                }
             }
+            println!(
+                "Paste one complete link into Private connection code, then tap Verify & save."
+            );
+            println!(
+                "Choose Tailscale for use away from home if both devices are connected to it."
+            );
         }
         if let Some(code) = child.try_wait()? {
             return Err(format!("Companion stopped with {code}").into());

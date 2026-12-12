@@ -1,17 +1,53 @@
-# Strata-Sphere
+# Strata-Sphere for Android
 
-Use a phone to control a computer running [Strata](https://github.com/Niko1221/Strata). A paired computer owns its model library, GPU settings, tools and tasks. Phone & API chat uses the RLLM phone runtime for local Gemini Nano and separate phone connections.
+Strata-Sphere is an independent companion for [Strata](https://github.com/Niko1221/Strata). Pick where you want the work to happen.
+
+| What you want | Where to start | What you need |
+| --- | --- | --- |
+| Follow a desktop task or reply to an approval | ☰ → Remote | Strata and its companion on your computer |
+| Chat with a shared model | ☰ → Remote → Connect directly | A reachable model endpoint |
+| Run Gemini Nano on Android | ☰ → Phone & API chat | A supported device with AICore available |
+| Chat with your provider | Phone & API chat → model selector → Add a new LLM → Configure | Your API details |
+
+## Install the APK
+
+Download **Strata-Sphere.apk** from the project's release. This signed package contains 64-bit ARM and x86 Android libraries. Its declared minimum is Android 8. Gemini Nano has narrower device support. Verify the package hash before opening the APK and follow Android’s prompts. Keep Android security scanning on. If you allow your file manager to install apps, you can turn that setting back off afterward. For updates, install a newer APK from the same signer over the existing app.
+
+## Set up Gemini Nano
+
+1. Choose **☰ → Phone & API chat**. Tap the model selector just above the message box. If you have already saved the on-device model, select it.
+2. Otherwise choose **Add a new LLM → Built-in → AICore / Gemini Nano**. Keep the default agent or pick a profile. Choose how this model may be used.
+3. Scroll down to **Check AICore availability**. When the runtime shows **AVAILABLE**, tap **Save** and select the connection. No pairing or API key is necessary.
+4. Ask “Translate Good morning into Italian. Only the phrase.” Our demo phone answered “Buongiorno.”
+
+If Android is downloading the model, let it finish. If the model stays unavailable, check system updates and [Google’s device support](https://developers.google.com/ml-kit/genai/prompt/android). You can still use a desktop or API independently.
+
+## Add a provider or attach a file
+
+Under **Configure**, pick OpenAI Chat / Responses, Local server / Ollama, Anthropic Messages or Gemini. Select a profile and scroll down to enter the provider URL, exact model ID and key if required. Tap **Save**. A phone’s localhost points to the phone itself. For a computer on your network, use its reachable address. Prefer HTTPS for remote providers.
+
+Use **+ → Attach image or file** with a model that supports that content. A remote provider may receive your prompt and attachments and charge for requests. Check the target before sending.
 
 ## Connect a computer
 
 1. Install the signed Strata-Sphere APK on Android. Choose a computer on the same private LAN or sign both devices into Tailscale. Keep the host awake.
-2. On Windows x64 run **Strata-Sphere-Setup-x64.exe**. It installs the upstream desktop for your account if missing. If Strata already runs, the smaller **Strata-Sphere-Companion-x64.exe** installs just the remote controls. Keep the companion console open. The Windows packages are unsigned. Verify the package against the supplied SHA256SUMS.txt before opening it.
+2. Install Strata Desktop from [its publisher](https://github.com/Niko1221/Strata/releases). On Windows, run **Strata-Sphere-Companion-x64.exe** for an Intel or AMD PC, or **Strata-Sphere-Companion-arm64.exe** for Windows on Arm. Alternatively use the portable Windows or Linux file matching your processor. Keep the companion open. The Windows packages are unsigned. Verify the source and compare the file hash with SHA256SUMS.txt before opening one.
 3. If using a portable companion instead, start the Strata desktop first. On Linux mark your matching binary executable. Run the binary without arguments for interactive setup. Choose the private network interface. The companion tries the packaged desktop port 47831 and then the development port 8791. The engine's inference port is separate.
-4. On the phone open **☰ → Remote**. Choose your computer. In the computer's companion window type `pair` or use the separate terminal command below. Transfer the complete private link to the phone, then tap **Verify & save**. If you travel, use the Tailscale link first. A discovered computer still needs first-time verification.
+4. On the phone open **☰ → Remote**. Tap **Pair** beside the computer, or scroll to **Pair a computer**. In the Windows companion window type **pair** and press Enter. In the portable companion type **pair** at its startup prompt. Copy the entire private link for your route, paste it in **Private connection code** and tap **Verify & save**. Choose the Tailscale link to connect away from home. A discovered name alone does not establish a trusted connection.
 5. Open **☰ → Strata models**. Choose **Use in chat** on a running model or use **API models** for a saved provider. **Chat** is for direct conversation. Agent modes follow the selected desktop harness.
 6. **☰ → GPUs & loading** reads the host hardware and available settings. A prepared model has **Configure load** for card roles, resource profile, vision and layer splits. **Expert settings** saves changes on the desktop. Many changes take effect only the next time the model loads. An independent inference service keeps control of its own running model.
 7. **Download models** shows the host catalog. Review the quant, disk and memory estimates before choosing **Download** or **Download & load**. Strata can unload active models when it begins an installation.
 8. Tap the speed in chat to see host analytics. The latest completed request is labeled separately from live output. Missing prompt speed or first-token timing means the host did not supply a value.
+
+## First connection test
+
+After pairing, choose a host with an existing model. Under **Strata models → Running engine**, tap **Use in chat**. Ask “Name the largest planet in one word.” Check for Jupiter and tap the speed in chat to see the host's latest report.
+
+If you see **No verified reply**, confirm the computer is awake and the companion is running. Check whether the link is for your current LAN or Tailscale route. A discovered name alone does not confirm pairing. Use the current full private link. If you use the portable companion, enter **pair** when prompted during startup or use the second terminal command below. Switch hosts with **☰ → Remote → Open**.
+
+Android permissions include optional capabilities for broad file access, installed apps, usage, installation, microphone, calendar, notifications and foreground services. Declaring a permission does not grant it automatically. Review each request for the feature you intend to use.
+
+For desktop work, open **Workspace** and select the intended workspace on that host. Start a task in an agent mode or open an available conversation. Follow its output and send additional instructions. Check which computer and action each question or approval concerns. If you reconnect after an interruption, check the task before repeating an action.
 
 ## Model sharing
 
@@ -55,6 +91,6 @@ The controller uses Rust and Android platform bindings. The phone integration us
 
 - Run `cargo test --offline` and `cargo build --release --offline`.
 - On Windows ARM64, use PowerShell 7.4+, Visual Studio and the Windows MSVC and Linux musl targets for both architectures. Run `./scripts/build-desktop.ps1` and `./scripts/test-jni.ps1`.
-- For full Windows setup, run `./scripts/build-windows-setup.ps1 -StrataInstaller <path>` with the pinned [upstream Windows x64 installer](https://github.com/Niko1221/Strata/releases/tag/v0.2.29). The script verifies its checksum and both packages after extraction.
+- For full Windows setup, run `./scripts/build-windows-setup.ps1 -StrataInstaller <path>` with the pinned [upstream Windows x64 installer](https://github.com/Niko1221/Strata/releases/tag/v0.2.29). The script checks the upstream checksum and verifies extracted payloads for both x64 and ARM64. It builds a companion-only installer and a full setup for each. The full ARM64 setup bundles the x64 desktop for Windows on Arm with x64 emulation.
 - For Android use JDK 17, API 35, NDK r28c, platform build tools and the ARM64 and x86-64 Android Rust targets. Run `./scripts/build-android.ps1 -Source <RLLM-root> -Stage <matching-RLLM-Android-build>`. The staging directory must supply the AI Core manifest, libraries, resource archives, packaged assets and both compiled libclient.so files. Preserve the independent signing key in `%LOCALAPPDATA%\Strata-Sphere-Signing` for upgrades. The password file uses Windows current-user DPAPI.
 - Build outputs go to `dist`. The app name stays Strata-Sphere. Android uses an internal build code for upgrades.

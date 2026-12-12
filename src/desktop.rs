@@ -178,7 +178,7 @@ pub fn run() -> Result<()> {
            _=>println!("Strata did not answer on port {port}. You can pair now and start Strata later.")
        }
        if ask("Type pair to reveal the private access code or press Enter to continue.")?.eq_ignore_ascii_case("pair"){
-           println!("In Android, open Hosts and paste this secret code. Anyone holding it can control this host.\nsphere1://{bind}/{}",hex(&key));
+           println!("On Android, open the menu, choose Remote, then Pair a computer. Paste the full link into Private connection code and tap Verify & save. Anyone with this link can control this computer.\nsphere1://{bind}/{}",hex(&key));
        }
        println!("Listening. Close the window or press Ctrl+C to disconnect.");
     }else{println!("Run the pair command in a private terminal to show the connection code.");}
