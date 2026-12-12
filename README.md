@@ -1,6 +1,12 @@
 # Strata-Sphere for Android
 
+[Download the signed APK](https://github.com/sdfowler1977/Strata-Sphere/releases/latest/download/Strata-Sphere.apk) · [Windows and Linux companions](https://github.com/sdfowler1977/Strata-Sphere/releases/latest) · [Watch the one-minute tour](https://github.com/sdfowler1977/Strata-Sphere/releases/latest/download/Strata-Sphere.mp4)
+
 Strata-Sphere is an independent companion for [Strata](https://github.com/Niko1221/Strata). Pick where you want the work to happen.
+
+**Public testing build.** Desktop control needs Strata Desktop and one matching companion. For phone-only use, install just the APK. Check the [release notes and checksums](https://github.com/sdfowler1977/Strata-Sphere/releases/latest) before installing. Windows executables are unsigned.
+
+Watch [pairing and remote chat](https://github.com/sdfowler1977/Strata-Sphere/releases/latest/download/Strata-Sphere-Remote.mp4) or [AICore setup](https://github.com/sdfowler1977/Strata-Sphere/releases/latest/download/Strata-Sphere-AICore.mp4). Keep private links and API keys out of screenshots and issue reports.
 
 | What you want | Where to start | What you need |
 | --- | --- | --- |
