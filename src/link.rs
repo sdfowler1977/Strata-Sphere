@@ -58,16 +58,67 @@ fn timed(sock: &TcpStream, seconds: u64) -> Result<()> {
     sock.set_write_timeout(wait).map_err(io)?;
     sock.set_nodelay(true).map_err(io)
 }
-pub fn request(code: &str, command: &Json) -> Result<Json> {
-    let (addr, key) = decode(code)?;
-    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(|e| {
+fn handshake(addr: SocketAddr, key: &[u8; 32], wait: u64) -> Result<(TcpStream, Vec<u8>)> {
+    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(wait)).map_err(|e| {
         format!("Computer unreachable. Check Tailscale or LAN and start the companion. {e}")
     })?;
-    timed(&sock, 28)?;
-    let challenge = read(&mut sock, &key, 96)?;
+    timed(&sock, wait)?;
+    let challenge = read(&mut sock, key, 96)?;
     if challenge.len() != 20 || !challenge.starts_with(b"SS01") {
         return Err("Unexpected companion version".into());
     }
+    timed(&sock, 28)?;
+    Ok((sock, challenge))
+}
+#[cfg(any(target_os = "android", test))]
+pub(super) fn connect(code: &str, devices: &[Json]) -> Result<(TcpStream, Vec<u8>)> {
+    let (saved, key) = decode(code)?;
+    let mut routes = devices
+        .iter()
+        .filter(|v| discovery::matches(code, v))
+        .filter_map(|v| t(v, "address").parse::<SocketAddr>().ok())
+        .filter(|a| private(*a))
+        .collect::<Vec<_>>();
+    routes.sort_by_key(|a| {
+        (
+            matches!(a.ip(),std::net::IpAddr::V4(ip) if ip.octets()[0]==100),
+            *a != saved,
+        )
+    });
+    routes.dedup();
+    routes.retain(|a| *a != saved);
+    routes.truncate(3);
+    let lan = matches!(saved.ip(),std::net::IpAddr::V4(ip) if ip.is_private());
+    if lan {
+        routes.insert(0, saved)
+    } else {
+        routes.push(saved)
+    }
+    let mut last = String::new();
+    for addr in routes {
+        match handshake(addr, &key, if addr == saved { 6 } else { 2 }) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                if addr == saved {
+                    last = e
+                }
+            }
+        }
+    }
+    Err(last)
+}
+pub fn request(code: &str, command: &Json) -> Result<Json> {
+    let (_addr, key) = decode(code)?;
+    #[cfg(target_os = "android")]
+    let (mut sock, challenge) = connect(
+        code,
+        discovery::nearby()
+            .array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+    )?;
+    #[cfg(not(target_os = "android"))]
+    let (mut sock, challenge) = handshake(_addr, &key, 6)?;
     let id = nonce()?;
     let req = obj(vec![
         ("query", command.clone()),

@@ -20,7 +20,9 @@ fn path() -> Result<PathBuf> {
     )
 }
 fn key() -> Result<[u8; 32]> {
-    let file = path()?;
+    load_key(path()?)
+}
+fn load_key(file: PathBuf) -> Result<[u8; 32]> {
     if !file.exists() {
         let dir = file.parent().unwrap();
         fs::create_dir_all(dir).map_err(io)?;
@@ -163,7 +165,8 @@ pub fn run() -> Result<()> {
     }
     let bind=listeners[0].0;
     let key=key()?;
-    let host=host::Host::new(port);
+    let history=path()?.with_file_name("history");
+    let host=host::Host::persistent(port,history,load_key(path()?.with_file_name("history.key"))?)?;
     let count=Arc::new(AtomicUsize::new(0));
     if listeners.iter().all(|(_,sock)|sock.is_none()){return Err("No selected private network address is available.".into())}
     for (address,_) in listeners.iter().filter(|(_,sock)|sock.is_some()){
@@ -188,6 +191,7 @@ pub fn run() -> Result<()> {
               std::thread::sleep(Duration::from_secs(10));
               if let Ok(s)=TcpListener::bind(address){break s}
           }};
+          discovery::announce(address,crypto::identity(&key));
           for stream in sock.incoming(){
        let Ok(stream)=stream else{continue};
        if !stream.peer_addr().is_ok_and(link::private){continue}
@@ -203,7 +207,7 @@ pub fn run() -> Result<()> {
       }
     });
  }
- _=>println!("Strata-Sphere 0.1.1\n  serve PRIVATE_IP[:38472][,OTHER_IP[:38472]] [STRATA_PORT]\n  pair PRIVATE_IP[:38472]\n  probe [STRATA_PORT]\n  request   (JSON on stdin, SPHERE_LINK in environment)")
+ _=>println!("Strata-Sphere\n  serve PRIVATE_IP[:38472][,OTHER_IP[:38472]] [STRATA_PORT]\n  pair PRIVATE_IP[:38472]\n  probe [STRATA_PORT]\n  request   (JSON on stdin, SPHERE_LINK in environment)")
  }
     Ok(())
 }

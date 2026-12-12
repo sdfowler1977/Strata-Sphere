@@ -279,3 +279,7 @@ pub fn open(sealed: &[u8], key: &[u8; 32]) -> Result<Vec<u8>> {
     }
     Ok(transform(&rounds, nonce, cipher))
 }
+
+pub fn identity(key: &[u8; 32]) -> String {
+    super::hex(&encrypt_block(b"stratasphere-tag", &expand_key(key))[..12])
+}

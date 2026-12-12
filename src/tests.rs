@@ -487,3 +487,338 @@ fn offline_approval_route_preserves_conversation() {
     assert!(t(&data, "pendingError").contains("404"));
     service.join().unwrap()
 }
+
+#[test]
+fn restart_restores_mobile_history_without_plaintext_or_resubmitting() {
+    let dir = std::env::temp_dir().join(format!("sphere-test-{}", nonce().unwrap()));
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(
+            &api,
+            "POST /api/chat/stream",
+            "{\"type\":\"delta\",\"text\":\"private reply\"}\n{\"type\":\"done\"}\n",
+        )
+    });
+    let host = host::Host::persistent(port, dir.clone(), [88; 32]).unwrap();
+    let result = host
+        .handle(&j(r#"{"op":"send","message":"private message"}"#))
+        .unwrap();
+    let id = t(&result, "sessionId");
+    let read = obj(vec![("op", s("history")), ("sessionId", s(id))]);
+    h.join().unwrap();
+    for _ in 0..200 {
+        if !yes(&host.handle(&read).unwrap(), "live") {
+            let saved = std::fs::read(dir.join(id)).unwrap();
+            assert!(!String::from_utf8_lossy(&saved).contains("private"));
+            if String::from_utf8(crypto::open(&saved, &[88; 32]).unwrap())
+                .unwrap()
+                .contains("private reply")
+            {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let reopened = host::Host::persistent(1, dir.clone(), [88; 32]).unwrap();
+    let v = reopened.handle(&read).unwrap();
+    assert_eq!(t(&v, "status"), "Complete");
+    assert_eq!(t(&list(&v, "lines")[0], "text"), "private message");
+    assert_eq!(t(&list(&v, "lines")[1], "text"), "private reply");
+    assert!(host::Host::persistent(1, dir.clone(), [89; 32])
+        .unwrap()
+        .handle(&read)
+        .is_err());
+    std::fs::remove_file(dir.join(id)).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn provider_is_saved_by_host_without_returning_secrets() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        let payload = serve(
+            &api,
+            "POST /api/model-providers",
+            r#"{"apiKey":"sensitive"}"#,
+        );
+        assert_eq!(t(&payload, "protocol"), "openai-chat");
+        assert_eq!(t(&payload, "kind"), "custom");
+        assert_eq!(t(&payload, "apiKey"), "sensitive");
+        assert_eq!(t(&list(&payload, "models")[0], "id"), "primary");
+        serve(
+            &api,
+            "GET /api/model-providers",
+            r#"{"connections":[{"apiKey":"sensitive","name":"work","models":[{"id":"primary"}]}]}"#,
+        );
+    });
+    let state = j(r#"{"peers":[{"uid":"pc","name":"Host"}],"selected":"pc","page":"provider"}"#);
+    let host = host::Host::new(port);
+    let v = drive(
+        state,
+        r#"{"op":"saveProvider"}"#,
+        j(
+            r#"{"name":"work","apiKey":"sensitive","modelIds":"primary","baseUrl":"http://127.0.0.1:8080/v1"}"#,
+        ),
+        |_, q| host.handle(q),
+    );
+    assert!(v.string().contains("primary") && !v.string().contains("sensitive"));
+    h.join().unwrap()
+}
+#[test]
+fn catalog_planning_and_install_use_strata_family_and_quant() {
+    let (api, port) = fixture();
+    let data = r#"{"catalog":{"families":[{"family":"qwen","title":"Qwen","sizes":[{"id":"q2_0","model":"Q2_0","download_gb":66.4}]}]}}"#;
+    let h = thread::spawn(move || {
+        serve(&api, "GET /api/native", data);
+        serve(&api, "GET /api/native", data);
+        let plan = serve(
+            &api,
+            "POST /api/native/plan",
+            r#"{"plan":{"disk_short":false}}"#,
+        );
+        assert_eq!(t(&plan, "family"), "qwen");
+        assert_eq!(t(&plan, "model"), "Q2_0");
+        serve(&api, "GET /api/native", data);
+        let request = serve(
+            &api,
+            "POST /api/native/operations",
+            r#"{"state":"running"}"#,
+        );
+        assert_eq!(t(&request, "kind"), "install");
+        assert!(yes(g(&request, "args"), "loadAfter"));
+    });
+    let host = host::Host::new(port);
+    let v = host.handle(&j(r#"{"op":"catalog"}"#)).unwrap();
+    assert!(v.string().contains("66.4"));
+    host.handle(&j(r#"{"op":"planInstall","family":"qwen","model":"Q2_0"}"#))
+        .unwrap();
+    host.handle(&j(
+        r#"{"op":"install","family":"qwen","model":"Q2_0","loadAfter":true}"#,
+    ))
+    .unwrap();
+    h.join().unwrap()
+}
+#[test]
+fn rate_source_is_host_telemetry_only() {
+    assert_eq!(
+        monitor::badge(&j(
+            r#"{"outputTps":55.8,"telemetry":{"throughput":"none"}}"#
+        )),
+        "— tok/s"
+    );
+    assert_eq!(
+        monitor::badge(&j(
+            r#"{"outputTps":55.8,"telemetry":{"throughput":"estimated"}}"#
+        )),
+        "≈55.8 tok/s"
+    );
+    assert_eq!(
+        monitor::badge(&j(
+            r#"{"outputTps":55.8,"telemetry":{"throughput":"measured"}}"#
+        )),
+        "55.8 tok/s"
+    );
+}
+
+#[test]
+fn discovery_matches_identity_and_verifies_a_new_route_before_use() {
+    let (bad, port) = fixture();
+    let (good, saved) = fixture();
+    let code = format!("sphere1://127.0.0.1:{saved}/{}", hex(&[7; 32]));
+    let tag = crypto::identity(&[7; 32]);
+    let announce = |p: u16, route: &str, tag: &str| {
+        obj(vec![
+            ("address", s(&format!("127.0.0.1:{p}"))),
+            ("identity", s(tag)),
+            ("route", s(route)),
+            ("name", s("Lab")),
+        ])
+    };
+    let devices = [
+        announce(port, "LAN", &tag),
+        announce(saved, "Tailscale", &tag),
+        announce(1099, "LAN", &crypto::identity(&[2; 32])),
+    ];
+    assert_eq!(discovery::routes(&[], &devices).len(), 2);
+    assert_eq!(
+        discovery::routes(&[obj(vec![("code", s(&code))])], &devices).len(),
+        1
+    );
+    let wrong = thread::spawn(move || {
+        assert!(link::answer(bad.accept().unwrap().0, &[4; 32], |_| panic!(
+            "query sent to unverified host"
+        ))
+        .is_err())
+    });
+    let right = thread::spawn(move || {
+        assert!(link::answer(good.accept().unwrap().0, &[7; 32], |_| panic!(
+            "unexpected request"
+        ))
+        .is_err())
+    });
+    let (sock, _) = link::connect(&code, &devices).unwrap();
+    assert_eq!(sock.peer_addr().unwrap().port(), saved);
+    drop(sock);
+    wrong.join().unwrap();
+    right.join().unwrap()
+}
+#[test]
+fn hardware_and_load_route_use_host_roles_and_preferences() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(
+            &api,
+            "GET /api/native",
+            r#"{"hardware":{"gpus":[{"index":0,"name":"GPU A"},{"index":1,"name":"GPU B"}]},"installed":{"models":[{"model":"abc","ready":true,"gpuRoles":{"0":"main","1":"helper"},"resourceProfile":"work","visionDevice":"cpu"}]}}"#,
+        );
+        serve(
+            &api,
+            "GET /api/native/models/abc/settings",
+            r#"{"values":{"layer_split":"16","env":{"SECRET":"hidden"}}}"#,
+        );
+        let job = serve(&api, "POST /api/native/operations", "{}");
+        assert_eq!(
+            job,
+            j(
+                r#"{"kind":"load","args":{"model":"abc","multiple":true,"vision":"gpu","layerSplit":"18","gpuRoles":{"0":"helper","1":"main"},"resourceProfile":"performance"}}"#
+            )
+        )
+    });
+    let host = host::Host::new(port);
+    let response = drive(
+        j(r#"{"peers":[{"name":"Lab","uid":"a"}],"selected":"a"}"#),
+        r#"{"op":"tuning","model":"abc"}"#,
+        Null,
+        |_, q| host.handle(q),
+    );
+    let view = g(&response, "view").string();
+    for value in ["GPU A", "GPU B", "work", "cpu", "16", "Main", "Helper"] {
+        assert!(view.contains(value), "{value}")
+    }
+    assert!(!view.contains("hidden"));
+    host.handle(&j(r#"{"op":"load","model":"abc","multiple":true,"vision":"gpu","layerSplit":"18","gpuRoles":{"0":"helper","1":"main"},"resourceProfile":"performance","sessionId":"not-an-argument"}"#)).unwrap();
+    h.join().unwrap()
+}
+#[test]
+fn saved_sampling_preserves_unrelated_settings() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(
+            &api,
+            "GET /api/native/models/q/settings",
+            r#"{"values":{"sampling":{"seed":11,"top_p":0.95}}}"#,
+        );
+        let patch = serve(&api, "PATCH /api/native/models/q/settings", "{}");
+        assert_eq!(
+            patch,
+            j(r#"{"values":{"sampling":{"seed":11,"temperature":0.5,"top_p":0.95}}}"#)
+        );
+    });
+    host::Host::new(port)
+        .handle(&j(
+            r#"{"op":"applyField","model":"q","field":"temperature","value":0.5}"#,
+        ))
+        .unwrap();
+    h.join().unwrap()
+}
+#[test]
+fn stock_sharing_uses_actual_port_without_exposing_keys() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(
+            &api,
+            "GET /api/serving",
+            r#"{"sharing":{"active":true,"url":"http://10.1.1.1:48002/v1"},"access":{"apiKeySet":true,"apiKeyHint":"hidden"},"requests":["hidden"]}"#,
+        );
+        assert_eq!(
+            serve(&api, "POST /api/serving/share", "{}"),
+            j(r#"{"enabled":false}"#)
+        );
+        assert_eq!(
+            serve(&api, "PATCH /api/serving", "{}"),
+            j(r#"{"pauseServing":true}"#)
+        );
+    });
+    let host = host::Host::new(port);
+    let v = host.handle(&j(r#"{"op":"network"}"#)).unwrap();
+    assert!(yes(&v, "keySet") && v.string().contains("48002") && !v.string().contains("hidden"));
+    host.handle(&j(r#"{"op":"share","enabled":false}"#))
+        .unwrap();
+    host.handle(&j(r#"{"op":"pauseServing","enabled":true}"#))
+        .unwrap();
+    h.join().unwrap()
+}
+#[test]
+fn external_engine_is_matched_by_both_address_and_model() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(&api, "GET /api/agent/status", "{}");
+        serve(&api, "GET /api/native", r#"{"instances":[]}"#);
+        serve(
+            &api,
+            "GET /api/health",
+            r#"{"backend":{"baseUrl":"http://127.0.0.1:8095/v1","modelId":"test123","loaded":true}}"#,
+        );
+        serve(
+            &api,
+            "GET /api/model-providers",
+            r#"{"connections":[{"id":"wrong","baseUrl":"http://127.0.0.1:8096/v1","models":[{"id":"test123"}]},{"id":"right","baseUrl":"http://127.0.0.1:8095/v1","models":[{"id":"test123"}]}]}"#,
+        );
+    });
+    let host = host::Host::new(port);
+    let state = host.handle(&j(r#"{"op":"status"}"#)).unwrap();
+    assert_eq!(t(g(&state, "backend"), "connectionId"), "right");
+    h.join().unwrap()
+}
+
+#[test]
+fn completed_speed_is_labeled_and_never_substituted_for_an_active_sample() {
+    let mut v = j(
+        r#"{"telemetry":{"throughput":"none"},"requests":[{"state":"done","durationMs":1134,"tokensOut":28,"tps":24.8},{"state":"done","tokensOut":28,"tps":10}]}"#,
+    );
+    assert_eq!(monitor::badge(&v), "Last 24.8 tok/s");
+    assert!(monitor::overview(&v, 10)
+        .string()
+        .contains("LAST COMPLETED REQUEST"));
+    put(&mut v, "telemetry", j(r#"{"throughput":"measured"}"#));
+    put(&mut v, "outputTps", Num("37".into()));
+    assert_eq!(monitor::badge(&v), "37.0 tok/s")
+}
+
+#[test]
+fn host_without_download_source_keeps_reported_controls() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(&api, "GET /api/native/auto-load", r#"{"enabled":false}"#);
+        serve(
+            &api,
+            "GET /api/native/prompt-cache-spread",
+            r#"{"enabled":true}"#,
+        );
+        serve(&api, "GET /api/native/ram-reserve", r#"{"gib":null}"#);
+        serve(
+            &api,
+            "GET /api/native/model-port",
+            r#"{"port":null,"defaultPort":18500}"#,
+        );
+        let (mut stream, _) = http_in(&api, "GET /api/native/download-source");
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+    });
+    let host = host::Host::new(port);
+    let r = drive(
+        j(r#"{"page":"hostSettings","selected":"a","peers":[{"uid":"a"}]}"#),
+        r#"{"op":"refresh"}"#,
+        Null,
+        |_, q| host.handle(q),
+    );
+    let s = g(&r, "view").string();
+    assert!(
+        s.contains("18500")
+            && s.contains("Turn off")
+            && s.contains("Turn on")
+            && !s.contains("Download source")
+            && !s.contains("404")
+    );
+    h.join().unwrap()
+}

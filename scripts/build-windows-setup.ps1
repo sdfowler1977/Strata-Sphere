@@ -8,7 +8,7 @@ try {
     if((Get-FileHash -LiteralPath $StrataInstaller).Hash -ne 'ee51b93df5ef0d445b1226ab2429ac0eabbe085385381bc356b684cd36c72d29'){throw 'Strata 0.2.29 Windows x64 checksum mismatch'}
     $b=Join-Path $root "build/setup-$([guid]::NewGuid())"
     New-Item -ItemType Directory -Path $b | Out-Null
-    $env:SPHERE_VERSION=(cargo metadata --format-version 1 --offline --no-deps | ConvertFrom-Json).packages[0].version
+    $env:SPHERE_VERSION='app'
     $env:STRATA_INSTALLER=(Resolve-Path -LiteralPath $StrataInstaller).Path
     $env:SPHERE_LAUNCHER="$b/launcher.exe"
     $env:SPHERE_COMPANION=(Resolve-Path 'dist/Strata-Sphere-windows-x64.exe').Path
@@ -22,6 +22,14 @@ try {
         Write-Output "$name verified"
     }
     Copy-Item -LiteralPath "$b/Strata-Sphere-Setup-x64.exe" -Destination dist/
+    $env:STRATA_INSTALLER="$b/update-only.bin"
+    [IO.File]::WriteAllBytes($env:STRATA_INSTALLER,[byte[]]@())
+    rustc @flags --cfg setup scripts/windows.rs -o "$b/Strata-Sphere-Update-x64.exe"
+    & "$b/Strata-Sphere-Update-x64.exe" "$b/update" --check-package
+    foreach($name in 'launcher.exe','bridge.exe'){
+        if((Get-FileHash -LiteralPath "$b/update/$name").Hash -ne (Get-FileHash -LiteralPath $contents[$name]).Hash){throw "Update $name verification failed"}
+    }
+    Copy-Item -LiteralPath "$b/Strata-Sphere-Update-x64.exe" -Destination dist/Strata-Sphere-Companion-x64.exe
 }finally{
     Remove-Item Env:STRATA_INSTALLER,Env:SPHERE_LAUNCHER,Env:SPHERE_COMPANION,Env:SPHERE_VERSION -ErrorAction SilentlyContinue
     Pop-Location

@@ -1,5 +1,7 @@
 #requires -Version 7.4
 param(
+    [Parameter(Mandatory)][string]$Source,
+    [Parameter(Mandatory)][string]$Stage,
     $Tooling = 'C:/Users/Public/RLLM/tooling',
     $Jdk = "$Tooling/windows/jdk-17.0.21.1+2",
     $Tools = "$Tooling/windows/android-15",
@@ -29,14 +31,7 @@ try {
         $elf = & "$Ndk/llvm-readelf.exe" -l --dyn-syms "$lib/libsphere.so"
         if(!($elf -match 'Java_io_stratasphere_mobile_Sphere_render') -or ($elf -match '^\s*LOAD' | Where-Object {$_ -notmatch '0x4000\s*$'})){throw "Invalid JNI library for $abi"}
     }
-    & "$Tools/aapt2.exe" compile --dir android/res -o "$b/res.zip"
-    & "$Tools/aapt2.exe" link -o "$b/stage/base.apk" -I $Platform --manifest android/AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 35 "$b/res.zip"
-    & "$Jdk/bin/javac.exe" --release 8 -encoding UTF-8 -classpath $Platform -d "$b/classes" android/Sphere.java
-    & "$Jdk/bin/jar.exe" --create --file "$b/classes.jar" -C "$b/classes" .
-    & "$Tools/d8.bat" --lib $Platform --min-api 26 --output "$b/stage" "$b/classes.jar"
-    Push-Location "$b/stage"
-    try { & "$Tools/aapt.exe" add base.apk classes.dex lib/arm64-v8a/libsphere.so lib/x86_64/libsphere.so }
-    finally { Pop-Location }
+    & "$PSScriptRoot/android-shared.ps1" $Source $Stage $b $Tools $Jdk $Platform $Ndk
     & "$Tools/zipalign.exe" -f -P 16 4 "$b/stage/base.apk" "$b/aligned.apk"
     $key = "$store/sphere.p12"
     $pw = "$store/password.dpapi"

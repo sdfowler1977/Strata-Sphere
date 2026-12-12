@@ -4,11 +4,14 @@ mod android;
 mod crypto;
 #[cfg(not(target_os = "android"))]
 mod desktop;
+mod discovery;
 #[cfg(not(target_os = "android"))]
 mod host;
 #[cfg(not(target_os = "android"))]
 mod http;
 mod link;
+#[cfg(any(test, target_os = "android", feature = "jni-test"))]
+mod monitor;
 #[cfg(any(test, target_os = "android", feature = "jni-test"))]
 mod screen;
 

@@ -2,15 +2,21 @@ use super::*;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::thread;
+#[path = "history.rs"]
+mod history;
 type Sessions = Arc<Mutex<VecDeque<(String, Turn)>>>;
 #[derive(Clone)]
 pub struct Host {
     pub port: u16,
     sessions: Sessions,
+    history: Option<Arc<history::Store>>,
 }
 #[derive(Default)]
 struct Turn {
     live: bool,
+    interrupted: bool,
+    save_error: bool,
+    replay: bool,
     title: String,
     lines: VecDeque<Json>,
     tools: BTreeMap<String, String>,
@@ -58,6 +64,16 @@ impl Turn {
             }
             "reasoning" => self.status = "Thinking".into(),
             "delta" => {
+                if self.replay {
+                    if self
+                        .lines
+                        .back()
+                        .is_some_and(|v| t(v, "role") == "assistant")
+                    {
+                        self.lines.pop_back();
+                    }
+                    self.replay = false;
+                }
                 self.status = "Responding".into();
                 if !self
                     .lines
@@ -122,6 +138,7 @@ impl Turn {
         obj(vec![
             ("live", Bool(self.live)),
             ("status", s(&self.status)),
+            ("saveError", Bool(self.save_error)),
             ("requestId", s(&self.request)),
             (
                 "lines",
@@ -144,6 +161,7 @@ impl Host {
         Self {
             port,
             sessions: Default::default(),
+            history: None,
         }
     }
     fn get(&self, path: &str) -> Result<Json> {
@@ -171,6 +189,7 @@ impl Host {
         };
         let mut body = http::open(self.port, "POST", path, &request, true)?;
         let mut pending = Vec::new();
+        let mut last = std::time::Instant::now();
         loop {
             let chunk = body.next()?;
             let end = chunk.is_none();
@@ -195,6 +214,10 @@ impl Host {
                 }
             }
             pending.drain(..used);
+            if last.elapsed() >= Duration::from_secs(8) {
+                self.checkpoint(key);
+                last = std::time::Instant::now();
+            }
             if pending.len() > 1024 * 1024 {
                 return Err("Oversized chat event".into());
             }
@@ -209,6 +232,9 @@ impl Host {
         } else {
             id(q, "sessionId")?
         };
+        if !attach {
+            self.recover(&key)?;
+        }
         let mut body = if attach {
             select(q, &["requestId"])
         } else {
@@ -274,20 +300,21 @@ impl Host {
                     turn.title = short(t(q, "message"), 64)
                 }
                 turn.line("user", t(q, "message"));
-            } else if turn
-                .lines
-                .back()
-                .is_some_and(|m| t(m, "role") == "assistant")
-            {
-                turn.lines.pop_back();
             }
+            turn.replay = attach
+                && turn
+                    .lines
+                    .back()
+                    .is_some_and(|m| t(m, "role") == "assistant");
+            turn.interrupted = false;
             turn.questions.clear();
             turn.tools.clear();
-            turn.request.clear();
+            turn.request = t(q, "requestId").into();
             turn.live = true;
             turn.status = "Connecting".into();
             sessions.push_back((key.clone(), turn));
         }
+        self.checkpoint(&key);
         let host = self.clone();
         let chat = key.clone();
         let worker = thread::Builder::new().spawn(move || {
@@ -295,9 +322,11 @@ impl Host {
             let _ = host.access(&chat, |turn| {
                 turn.live = false;
                 if let Err(e) = result {
+                    turn.interrupted = !turn.request.is_empty();
                     turn.status = e
                 }
             });
+            host.checkpoint(&chat);
         });
         if let Err(e) = worker {
             self.access(&key, |v| v.live = false)?;
@@ -305,32 +334,318 @@ impl Host {
         }
         Ok(obj(vec![("sessionId", s(&key))]))
     }
+    fn engine(&self) -> Json {
+        let Ok(v) = self.get("/api/health") else {
+            return Null;
+        };
+        let b = g(&v, "backend");
+        if !yes(b, "loaded") || t(b, "modelId").is_empty() {
+            return Null;
+        }
+        let mut data = select(b, &["modelId", "loaded", "context", "kind", "name"]);
+        if let Ok(providers) = self.get("/api/model-providers") {
+            if let Some(p) = list(&providers, "connections").iter().find(|c| {
+                !t(b, "baseUrl").is_empty()
+                    && t(c, "baseUrl").trim_end_matches('/')
+                        == t(b, "baseUrl").trim_end_matches('/')
+                    && list(c, "models")
+                        .iter()
+                        .any(|m| t(m, "id") == t(b, "modelId"))
+            }) {
+                put(&mut data, "connectionId", g(p, "id").clone());
+            }
+        }
+        data
+    }
     pub fn handle(&self, q: &Json) -> Result<Json> {
         let op = field(q, "op")?;
         match op {
-            "ping" => Ok(obj(vec![
-                ("protocol", s("sphere1")),
-                ("version", s("0.1.1")),
-            ])),
+            "ping" => Ok(obj(vec![("protocol", s("sphere1")), ("version", s("7"))])),
+            "status" => {
+                let api = self.get("/api/agent/status")?;
+                let native = self.get("/api/native")?;
+                let mut status = select(&native, &["defaultId", "checking", "available"]);
+                put(
+                    &mut status,
+                    "instances",
+                    rows(
+                        &native,
+                        "instances",
+                        &["id", "label", "model", "state", "apiModelId"],
+                        64,
+                    ),
+                );
+                put(
+                    &mut status,
+                    "harness",
+                    select(g(&api, "harness"), &["version"]),
+                );
+                put(
+                    &mut status,
+                    "agent",
+                    select(&api, &["state", "activeTurns", "pendingApprovals"]),
+                );
+                if list(&status, "instances").is_empty() {
+                    put(&mut status, "backend", self.engine());
+                }
+                Ok(status)
+            }
+            "catalog" => {
+                let v = self.get("/api/native")?;
+                let catalog = g(&v, "catalog");
+                let mut families = Vec::new();
+                for f in list(catalog, "families") {
+                    let mut row = select(f, &["family", "title", "about"]);
+                    put(
+                        &mut row,
+                        "sizes",
+                        rows(
+                            f,
+                            "sizes",
+                            &[
+                                "id",
+                                "model",
+                                "about",
+                                "download_gb",
+                                "ram_needed_gb",
+                                "on_this_pc",
+                                "installed",
+                                "images",
+                                "needsNewerEngine",
+                            ],
+                            180,
+                        ),
+                    );
+                    families.push(row);
+                }
+                Ok(obj(vec![
+                    ("families", Arr(families)),
+                    ("downloadFreeBytes", g(&v, "downloadFreeBytes").clone()),
+                ]))
+            }
+            "planInstall" | "install" => {
+                let family = id(q, "family")?;
+                let model = field(q, "model")?;
+                let v = self.get("/api/native")?;
+                let size = list(g(&v, "catalog"), "families")
+                    .iter()
+                    .find(|f| t(f, "family") == family)
+                    .and_then(|f| list(f, "sizes").iter().find(|x| t(x, "model") == model))
+                    .ok_or("That quant is no longer in the host catalog. Refresh the list.")?;
+                let mut args = obj(vec![
+                    ("family", s(&family)),
+                    ("model", s(model)),
+                    (
+                        "vision",
+                        s(if yes(q, "vision") && yes(size, "images") {
+                            "yes"
+                        } else {
+                            "no"
+                        }),
+                    ),
+                    ("loadAfter", Bool(yes(q, "loadAfter"))),
+                ]);
+                if let Num(_) = g(q, "context") {
+                    put(&mut args, "context", g(q, "context").clone())
+                }
+                if op == "planInstall" {
+                    let plan = self.post("/api/native/plan", args)?;
+                    let mut data = select(
+                        size,
+                        &[
+                            "id",
+                            "model",
+                            "about",
+                            "download_gb",
+                            "ram_needed_gb",
+                            "on_this_pc",
+                            "images",
+                        ],
+                    );
+                    put(
+                        &mut data,
+                        "plan",
+                        select(
+                            g(&plan, "plan"),
+                            &[
+                                "disk_short",
+                                "download_gb",
+                                "disk_gb",
+                                "memory_gb",
+                                "context",
+                                "summary",
+                            ],
+                        ),
+                    );
+                    Ok(data)
+                } else {
+                    let job = self.post(
+                        "/api/native/operations",
+                        obj(vec![("kind", s("install")), ("args", args)]),
+                    )?;
+                    Ok(select(&job, &["id", "kind", "state", "summary"]))
+                }
+            }
+            "discoverProvider" | "saveProvider" => {
+                let mut draft = select(
+                    q,
+                    &[
+                        "id",
+                        "name",
+                        "protocol",
+                        "apiKey",
+                        "baseUrl",
+                        "models",
+                        "reasoningFormat",
+                    ],
+                );
+                put(&mut draft, "kind", s("custom"));
+                if op == "discoverProvider" {
+                    let data = self.post("/api/model-providers/discover", draft)?;
+                    Ok(rows(
+                        &data,
+                        "models",
+                        &[
+                            "id",
+                            "name",
+                            "contextMax",
+                            "maxOutput",
+                            "vision",
+                            "reasoning",
+                        ],
+                        200,
+                    ))
+                } else {
+                    self.post("/api/model-providers", draft)?;
+                    Ok(Null)
+                }
+            }
+            "network" => {
+                let v = self.get("/api/serving")?;
+                let mut state = select(&v, &["running", "pauseServing"]);
+                put(
+                    &mut state,
+                    "sharing",
+                    select(g(&v, "sharing"), &["active", "url", "warning"]),
+                );
+                put(
+                    &mut state,
+                    "keySet",
+                    Bool(yes(g(&v, "access"), "apiKeySet")),
+                );
+                put(
+                    &mut state,
+                    "stats",
+                    select(
+                        g(&v, "stats"),
+                        &["running", "waiting", "completed", "failed", "tokensOut"],
+                    ),
+                );
+                Ok(state)
+            }
+            "share" | "pauseServing" => {
+                let Bool(enabled) = g(q, "enabled") else {
+                    return Err("Choose on or off.".into());
+                };
+                if op == "share" {
+                    self.post("/api/serving/share", obj(vec![("enabled", Bool(*enabled))]))?;
+                } else {
+                    http::call(
+                        self.port,
+                        "PATCH",
+                        "/api/serving",
+                        &obj(vec![("pauseServing", Bool(*enabled))]),
+                    )?;
+                }
+                Ok(Null)
+            }
+            "servingKey" => {
+                let key = field(q, "apiKey")?.trim();
+                if key.is_empty() {
+                    return Err("Enter the new API key.".into());
+                }
+                http::call(
+                    self.port,
+                    "PATCH",
+                    "/api/serving",
+                    &obj(vec![("apiKey", s(key))]),
+                )?;
+                Ok(Null)
+            }
+            "hardware" | "tuning" => {
+                let v = self.get("/api/native")?;
+                let mut info = hardware(&v);
+                put(&mut info, "models", model_rows(&v));
+                if op == "tuning" {
+                    let model = id(q, "model")?;
+                    let settings = self.get(&format!("/api/native/models/{model}/settings"))?;
+                    put(
+                        &mut info,
+                        "values",
+                        select(
+                            g(&settings, "values"),
+                            &[
+                                "gpu_order",
+                                "layer_split",
+                                "parallel",
+                                "vram_elastic",
+                                "vram_reserve_mib",
+                                "split_skip_if_fits",
+                            ],
+                        ),
+                    );
+                }
+                Ok(info)
+            }
+            "hostSettings" => {
+                let mut v = obj(vec![]);
+                for k in [
+                    "auto-load",
+                    "prompt-cache-spread",
+                    "ram-reserve",
+                    "model-port",
+                    "download-source",
+                ] {
+                    let value = match self.get(&format!("/api/native/{k}")) {
+                        Ok(data) => data,
+                        Err(e) if e.starts_with("Strata 404 ") => continue,
+                        Err(e) => return Err(e),
+                    };
+                    put(
+                        &mut v,
+                        k,
+                        select(
+                            &value,
+                            &["enabled", "gib", "port", "defaultPort", "source", "choices"],
+                        ),
+                    );
+                }
+                Ok(v)
+            }
+            "setHost" => {
+                let path = field(q, "name")?;
+                let k = match path {
+                    "auto-load" | "prompt-cache-spread" => "enabled",
+                    "model-port" => "port",
+                    "download-source" => "source",
+                    "ram-reserve" => "gib",
+                    _ => return Err("Unknown host setting".into()),
+                };
+                self.post(
+                    &format!("/api/native/{path}"),
+                    obj(vec![(k, g(q, "value").clone())]),
+                )?;
+                Ok(Null)
+            }
             "models" => {
                 let v = self.get("/api/native")?;
                 let mut r = select(
                     &v,
                     &["available", "defaultId", "error", "checking", "summary"],
                 );
-                put(
-                    &mut r,
-                    "models",
-                    rows(
-                        g(&v, "installed"),
-                        "models",
-                        &[
-                            "model", "name", "label", "family", "quant", "ready", "disk_gb",
-                            "context",
-                        ],
-                        512,
-                    ),
-                );
+                put(&mut r, "models", model_rows(&v));
+                put(&mut r, "hardware", hardware(&v));
+                put(&mut r, "backend", self.engine());
                 put(
                     &mut r,
                     "instances",
@@ -366,19 +681,15 @@ impl Host {
                 );
                 Ok(r)
             }
-            "load" => self.post(
-                "/api/native/operations",
-                obj(vec![
-                    ("kind", s("load")),
-                    (
-                        "args",
-                        obj(vec![
-                            ("model", s(&id(q, "model")?)),
-                            ("multiple", Bool(yes(q, "multiple"))),
-                        ]),
-                    ),
-                ]),
-            ),
+            "load" => {
+                let mut args = select(q, &["gpuRoles", "layerSplit", "resourceProfile", "vision"]);
+                put(&mut args, "model", s(&id(q, "model")?));
+                put(&mut args, "multiple", Bool(yes(q, "multiple")));
+                self.post(
+                    "/api/native/operations",
+                    obj(vec![("kind", s("load")), ("args", args)]),
+                )
+            }
             "unload" | "default" => {
                 self.post(
                     &format!("/api/native/instances/{}/{op}", id(q, "id")?),
@@ -432,7 +743,20 @@ impl Host {
                         .rev()
                         .take(90)
                         .rev()
-                        .map(|x| g(x, "outputTps").clone())
+                        .map(|x| {
+                            select(
+                                x,
+                                &[
+                                    "outputTps",
+                                    "promptTps",
+                                    "gpuLoad",
+                                    "gpuTempC",
+                                    "vramUsedGb",
+                                    "ramUsedGb",
+                                    "t",
+                                ],
+                            )
+                        })
                         .collect()),
                 );
                 put(
@@ -441,7 +765,18 @@ impl Host {
                     rows(
                         &v,
                         "requests",
-                        &["id", "state", "model", "durationMs", "tokensOut", "client"],
+                        &[
+                            "id",
+                            "state",
+                            "model",
+                            "durationMs",
+                            "tokensOut",
+                            "tokensIn",
+                            "client",
+                            "tps",
+                            "usageSource",
+                            "at",
+                        ],
                         32,
                     ),
                 );
@@ -474,6 +809,7 @@ impl Host {
             }
             "history" => {
                 let key = id(q, "sessionId")?;
+                self.recover(&key)?;
                 if let Ok(v) = self.access(&key, |turn| turn.view()) {
                     return Ok(v);
                 }
@@ -522,6 +858,7 @@ impl Host {
             }
             "turn" => {
                 let key = id(q, "sessionId")?;
+                self.recover(&key)?;
                 let mut v = match self.access(&key, |turn| turn.view()) {
                     Ok(v) => v,
                     Err(_) => {
@@ -561,6 +898,7 @@ impl Host {
                 let r = self.post(&format!("/api/chat/{op}"), payload)?;
                 if op == "steer" {
                     let _ = self.access(&key, |turn| turn.line("user", t(q, "message")));
+                    self.checkpoint(&key);
                 }
                 Ok(r)
             }
@@ -644,7 +982,10 @@ impl Host {
                 let mut fields = vec![];
                 for field in list(&info, "fields") {
                     if g(field, "supported") == &Bool(false)
-                        || !matches!(t(field, "type"), "number" | "enum" | "string" | "boolean")
+                        || !matches!(
+                            t(field, "type"),
+                            "number" | "enum" | "string" | "boolean" | "array"
+                        )
                     {
                         continue;
                     }
@@ -661,16 +1002,54 @@ impl Host {
                     );
                     fields.push(row)
                 }
+                for name in SAMPLING {
+                    let kind = if *name == "experimental_speed_projection" {
+                        "boolean"
+                    } else {
+                        "decimal"
+                    };
+                    fields.push(obj(vec![
+                        ("id", s(name)),
+                        ("label", s(&name.replace('_', " "))),
+                        ("group", s("Sampling")),
+                        ("type", s(kind)),
+                        (
+                            "current",
+                            g(g(g(&settings, "values"), "sampling"), name).clone(),
+                        ),
+                    ]));
+                }
                 Ok(Arr(fields))
             }
             "applyField" => {
                 let model = id(q, "model")?;
                 let key = id(q, "field")?;
                 let val = q.get("value")?.clone();
-                if matches!(val, Obj(_) | Arr(_)) {
-                    return Err("Expected one setting.".into());
-                }
-                let patch = obj(vec![("values", obj(vec![(&key, val)]))]);
+                let patch = if SAMPLING.contains(&key.as_str()) {
+                    let path = format!("/api/native/models/{model}/settings");
+                    let current = self.get(&path)?;
+                    let mut sampling = g(g(&current, "values"), "sampling").clone();
+                    if !matches!(sampling, Obj(_)) {
+                        sampling = obj(vec![])
+                    }
+                    if val == Null {
+                        if let Obj(o) = &sampling {
+                            sampling = obj(o
+                                .iter()
+                                .filter(|(k, _)| *k != &key)
+                                .map(|(k, v)| (k.as_str(), v.clone()))
+                                .collect());
+                        }
+                    } else {
+                        put(&mut sampling, &key, val)
+                    }
+                    obj(vec![("values", obj(vec![("sampling", sampling)]))])
+                } else {
+                    if matches!(val, Obj(_)) || (matches!(val, Arr(_)) && key != "aliases") {
+                        return Err("Expected one setting.".into());
+                    }
+                    obj(vec![("values", obj(vec![(&key, val)]))])
+                };
                 http::call(
                     self.port,
                     "PATCH",
@@ -700,4 +1079,91 @@ impl Host {
             _ => Err("This companion does not recognize that action.".into()),
         }
     }
+}
+
+const SAMPLING: &[&str] = &[
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "repetition_penalty",
+    "presence_penalty",
+    "frequency_penalty",
+    "penalty_last_n",
+    "seed",
+    "experimental_speed_projection",
+];
+fn hardware(v: &Json) -> Json {
+    let hw = g(v, "hardware");
+    let mut r = select(hw, &["ram_gb", "engine_vendor", "disk_free_gb", "os"]);
+    put(
+        &mut r,
+        "cpu",
+        select(g(hw, "cpu"), &["name", "cores", "threads"]),
+    );
+    put(
+        &mut r,
+        "gpus",
+        rows(
+            hw,
+            "gpus",
+            &[
+                "index",
+                "name",
+                "vendor",
+                "vram_gb",
+                "free_gb",
+                "usable",
+                "problem",
+                "drives_display",
+            ],
+            128,
+        ),
+    );
+    put(
+        &mut r,
+        "fields",
+        rows(
+            v,
+            "fields",
+            &[
+                "id",
+                "type",
+                "label",
+                "choices",
+                "min",
+                "max",
+                "group",
+                "hint",
+                "supported",
+            ],
+            512,
+        ),
+    );
+    r
+}
+fn model_rows(v: &Json) -> Json {
+    rows(
+        g(v, "installed"),
+        "models",
+        &[
+            "model",
+            "name",
+            "label",
+            "family",
+            "quant",
+            "ready",
+            "disk_gb",
+            "context",
+            "kv",
+            "gpuRoles",
+            "visionDevice",
+            "visionPrepared",
+            "visionEnabled",
+            "resourceProfile",
+            "lowRamMode",
+            "draftLayer",
+        ],
+        512,
+    )
 }

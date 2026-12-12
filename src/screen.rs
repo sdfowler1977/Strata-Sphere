@@ -12,6 +12,7 @@ fn nav(name: &str) -> Json {
 fn show(x: &Json) -> String {
     match x {
         Num(v) | Str(v) if !v.is_empty() => v.clone(),
+        Arr(items) => items.iter().map(show).collect::<Vec<_>>().join(", "),
         Bool(v) => v.to_string(),
         _ => "—".into(),
     }
@@ -40,9 +41,6 @@ fn input(label: &str, key: &str) -> Json {
 }
 fn heading(title: &str) -> Json {
     obj(vec![("heading", s(title))])
-}
-fn metric(label: &str, value: &Json) -> Json {
-    obj(vec![("metric", s(label)), ("value", s(&show(value)))])
 }
 fn selected(state: &Json) -> Json {
     list(state, "peers")
@@ -99,7 +97,7 @@ fn save_peer(state: &mut Json, mut peer: Json) {
     }
     put(state, "peers", Arr(peers));
 }
-fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -> Json {
+fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) -> Json {
     let peer = selected(state);
     let page = t(state, "page");
     let mut cards = vec![];
@@ -117,15 +115,30 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
     }
     let title = match page {
         "hosts" => {
+            if t(state, "forget").is_empty() {
+                seconds = 4;
+            }
             for v in list(state, "peers") {
                 let id = t(v, "uid");
+                let mut routes = list(data, "nearby")
+                    .iter()
+                    .filter(|d| discovery::matches(t(v, "code"), d))
+                    .map(|d| t(d, "route"))
+                    .collect::<Vec<_>>();
+                routes.sort();
+                routes.dedup();
+                let mut info = if id == t(state, "selected") {
+                    t(data, "serverStatus")
+                } else {
+                    "Saved connection"
+                }
+                .to_owned();
+                if !routes.is_empty() {
+                    info.push_str(&format!("\nDetected on {}", routes.join(" + ")))
+                }
                 a(card(
                     t(v, "name"),
-                    if id == t(state, "selected") {
-                        "Selected computer"
-                    } else {
-                        "Saved connection"
-                    },
+                    &info,
                     vec![
                         ("Open", arg("choose", "uid", id)),
                         ("Remove", arg("forget", "uid", id)),
@@ -142,14 +155,43 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
                     ],
                 ))
             }
+            for device in &discovery::routes(list(state, "peers"), list(data, "nearby")) {
+                a(card(
+                    t(device, "name"),
+                    &format!("{} · Strata-Sphere detected", t(device, "route")),
+                    vec![("Pair", arg("suggest", "name", t(device, "name")))],
+                ));
+            }
+            a(card(
+                "Strata model sharing",
+                "Use a shared /v1 address for chat without a companion.",
+                vec![("Connect directly", op("sharedProfile"))],
+            ));
             a(heading("Pair a computer"));
             a(card("Connect over Tailscale or LAN","Start the companion on your computer. Copy the private code from its pair command.",vec![]));
-            a(input("Computer name", "name"));
+            a(input(
+                if t(state, "suggested").is_empty() {
+                    "Computer name (optional)"
+                } else {
+                    t(state, "suggested")
+                },
+                "name",
+            ));
             a(input("Private connection code", "code"));
             a(card("", "", vec![("Verify & save", op("pair"))]));
             "Computers"
         }
         "models" => {
+            seconds = 5;
+            a(card(
+                "Model library",
+                "Manage quantizations on this computer.",
+                vec![
+                    ("Download models", nav("catalog")),
+                    ("GPUs & loading", nav("hardware")),
+                    ("Configuration", nav("hostSettings")),
+                ],
+            ));
             a(card(
                 "Model source",
                 first(&peer, &["modelName", "name"]),
@@ -204,11 +246,35 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
                     ))
                 }
             }
-            a(heading("Running instances"));
-            if list(data, "instances").is_empty() {
+            let engine = g(data, "backend");
+            if yes(engine, "loaded") {
+                let mut pick = arg("pick", "modelName", t(engine, "modelId"));
+                put(
+                    &mut pick,
+                    "remoteModel",
+                    select(engine, &["connectionId", "modelId"]),
+                );
+                a(card(
+                    "Running engine",
+                    &format!(
+                        "{}\n{} tokens · Managed by its own service",
+                        t(engine, "modelId"),
+                        show(g(engine, "context"))
+                    ),
+                    if !t(engine, "connectionId").is_empty() {
+                        vec![("Use in chat", pick)]
+                    } else {
+                        vec![("API models", nav("providers"))]
+                    },
+                ));
+            }
+            if !list(data, "instances").is_empty() || !yes(engine, "loaded") {
+                a(heading("Desktop instances"));
+            }
+            if list(data, "instances").is_empty() && !yes(engine, "loaded") {
                 a(card(
                     "No active model",
-                    "Load an installed quant below or choose a saved API model.",
+                    "Use a saved API model or load a quant on this computer.",
                     vec![],
                 ))
             }
@@ -257,6 +323,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
                     &info,
                     if yes(v, "ready") {
                         vec![
+                            ("GPUs & loading", arg("tuning", "model", model)),
                             ("Load / switch", load),
                             ("Load alongside", add),
                             ("Settings", arg("expert", "model", model)),
@@ -269,18 +336,337 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
             if list(data, "models").is_empty() {
                 a(card(
                     "No installed quants reported",
-                    "Open Models in Strata to prepare a model.",
+                    "Choose Download models above to review the available quants.",
                     vec![],
                 ))
             }
             "Models"
+        }
+        "app" => {
+            a(card(
+                "Strata",
+                "Configure the selected computer.",
+                vec![
+                    ("GPUs & loading", nav("hardware")),
+                    ("Server settings", nav("hostSettings")),
+                    ("Model sharing", nav("network")),
+                    ("API providers", nav("providers")),
+                ],
+            ));
+            a(card(
+                "Connections",
+                "Use a different computer or review live activity.",
+                vec![("Remote", nav("hosts")), ("Analytics", nav("monitor"))],
+            ));
+            "App settings"
+        }
+        "agent" => {
+            for (label, dest) in [
+                ("Chat settings", "settings"),
+                ("Mode", "modes"),
+                ("Models", "models"),
+                ("API providers", "providers"),
+                ("Tools & MCP", "tools"),
+                ("Scheduled tasks", "tasks"),
+            ] {
+                a(card("", "", vec![(label, nav(dest))]))
+            }
+            "Agent settings"
+        }
+        "modes" => {
+            for (label, value, description) in [
+                (
+                    "Manual",
+                    "manual",
+                    "Review changes when Strata requests approval.",
+                ),
+                ("Plan", "plan", "Plan without making changes."),
+                (
+                    "Bypass",
+                    "bypass",
+                    "Run tools with the full access Strata grants.",
+                ),
+                ("Chat", "chat", "Talk directly to the model."),
+            ] {
+                a(card(
+                    label,
+                    description,
+                    vec![("Select", arg("chooseMode", "value", value))],
+                ))
+            }
+            "Mode"
+        }
+        "network" => {
+            if data != &Null {
+                let sharing = g(data, "sharing");
+                let active = yes(sharing, "active");
+                let paused = yes(data, "pauseServing");
+                let locked = yes(data, "keySet");
+                let mut share = op("share");
+                put(&mut share, "enabled", Bool(!active));
+                let mut pause = op("pauseServing");
+                put(&mut pause, "enabled", Bool(!paused));
+                let access = if locked {
+                    "Strata requires an API key."
+                } else {
+                    "No API key. When sharing is on, any device that can reach this port can use your model."
+                };
+                a(card(if active{"Network sharing is on"}else{"Network sharing is off"},&format!("{access}\nStrata shares its model API over HTTP. This does not affect paired remote control."),vec![(if active{"Stop sharing"}else{"Start sharing"},share)]));
+                if active && !t(sharing, "url").is_empty() {
+                    let url = t(sharing, "url");
+                    a(card(
+                        "Shared API",
+                        url,
+                        vec![("Add to this phone", arg("sharedProfile", "url", url))],
+                    ));
+                    if let Some(port) = url
+                        .strip_prefix("http://")
+                        .and_then(|a| a.strip_suffix("/v1"))
+                        .and_then(|a| a.rsplit_once(':'))
+                        .and_then(|(_, p)| p.parse::<u16>().ok())
+                    {
+                        if let Ok((addr, _)) = link::decode(t(&peer, "code")) {
+                            let alt = format!("http://{}:{port}/v1", addr.ip());
+                            if alt != url {
+                                a(card(
+                                    "Via paired address",
+                                    &alt,
+                                    vec![("Add to this phone", arg("sharedProfile", "url", &alt))],
+                                ))
+                            }
+                        }
+                    }
+                }
+                let stats = g(data, "stats");
+                a(card(
+                    if paused { "API paused" } else { "Model API" },
+                    &format!(
+                        "{} running · {} waiting · {} completed · {} failed",
+                        show(g(stats, "running")),
+                        show(g(stats, "waiting")),
+                        show(g(stats, "completed")),
+                        show(g(stats, "failed"))
+                    ),
+                    vec![(if paused { "Resume API" } else { "Pause API" }, pause)],
+                ));
+                a(heading("Strata API key"));
+                a(input("New key for API clients", "apiKey"));
+                a(card(
+                    "",
+                    if locked {
+                        "Replacing this key disconnects clients using the current key."
+                    } else {
+                        "Use the same key on connecting devices."
+                    },
+                    vec![(
+                        if locked { "Replace key" } else { "Set key" },
+                        op("servingKey"),
+                    )],
+                ));
+            }
+            a(card(
+                "Use another Strata server",
+                "Connect to a shared /v1 address from this computer or directly from the phone.",
+                vec![
+                    ("On computer", nav("provider")),
+                    ("On phone", op("sharedProfile")),
+                ],
+            ));
+            "Model sharing"
+        }
+        "hardware" | "tuning" => {
+            for c in tuning(&peer, data, page == "tuning") {
+                a(c);
+            }
+            "GPUs & loading"
+        }
+        "hostSettings" => {
+            let sources = g(data, "download-source");
+            let mut choices = vec![];
+            for source in list(sources, "choices") {
+                if let Ok(label) = source.text() {
+                    let mut cmd = arg("setHost", "name", "download-source");
+                    put(&mut cmd, "value", source.clone());
+                    choices.push((label, cmd));
+                }
+            }
+            if !choices.is_empty() {
+                a(card("Download source", t(sources, "source"), choices));
+            }
+            a(card(
+                "Network",
+                "Configure Strata’s model API.",
+                vec![("Model sharing", nav("network"))],
+            ));
+            for (label, k) in [
+                ("Reload last model on startup", "auto-load"),
+                ("Spread prompt cache", "prompt-cache-spread"),
+            ] {
+                if !matches!(g(g(data, k), "enabled"), Bool(_)) {
+                    continue;
+                }
+                let enabled = yes(g(data, k), "enabled");
+                let mut toggle = arg("setHost", "name", k);
+                put(&mut toggle, "value", Bool(!enabled));
+                a(card(
+                    label,
+                    if enabled { "On" } else { "Off" },
+                    vec![(if enabled { "Turn off" } else { "Turn on" }, toggle)],
+                ));
+            }
+            for (label, k, field) in [
+                ("RAM reserve · GiB", "ram-reserve", "gib"),
+                ("Inference port", "model-port", "port"),
+            ] {
+                if g(data, k) == &Null {
+                    continue;
+                }
+                let mut reset = arg("setHost", "name", k);
+                put(&mut reset, "value", Null);
+                let stored = g(g(data, k), field);
+                let value = if stored == &Null {
+                    if g(g(data, k), "defaultPort") != &Null {
+                        format!("Automatic · {}", show(g(g(data, k), "defaultPort")))
+                    } else {
+                        "Automatic".into()
+                    }
+                } else {
+                    show(stored)
+                };
+                a(card(label, &value, vec![]));
+                a(input("New value", k));
+                a(card(
+                    "",
+                    "",
+                    vec![("Apply", arg("setHost", "name", k)), ("Automatic", reset)],
+                ));
+            }
+            "Server settings"
+        }
+        "provider" => {
+            let current = t(&peer, "protocol");
+            a(card(
+                "API protocol",
+                if current.is_empty() {
+                    "openai-chat"
+                } else {
+                    current
+                },
+                vec![
+                    ("OpenAI Chat", arg("protocol", "protocol", "openai-chat")),
+                    ("Responses", arg("protocol", "protocol", "openai-responses")),
+                    ("Anthropic", arg("protocol", "protocol", "anthropic")),
+                ],
+            ));
+            for (label, key) in [
+                ("Display name", "name"),
+                ("Base URL including version", "baseUrl"),
+                ("API key if required", "apiKey"),
+                ("Model IDs separated by commas", "modelIds"),
+            ] {
+                a(input(label, key))
+            }
+            a(card(
+                "",
+                "",
+                vec![
+                    ("Find models", op("discoverProvider")),
+                    ("Save API", op("saveProvider")),
+                ],
+            ));
+            for v in list(&peer, "foundModels") {
+                a(card(
+                    first(v, &["name", "id"]),
+                    t(v, "id"),
+                    vec![(
+                        "Save with this model",
+                        arg("saveProvider", "idSelected", t(v, "id")),
+                    )],
+                ))
+            }
+            "Add API"
+        }
+        "catalog" => {
+            let free = show(g(data, "downloadFreeBytes"))
+                .parse::<f64>()
+                .map(|n| format!("{:.1} GB free on host", n / 1e9))
+                .unwrap_or_default();
+            a(card(
+                "Download models",
+                &free,
+                vec![("Installed", nav("models"))],
+            ));
+            for family in list(data, "families") {
+                a(heading(first(family, &["title", "family"])));
+                for size in list(family, "sizes") {
+                    let mut plan = arg("planInstall", "model", t(size, "model"));
+                    put(&mut plan, "family", g(family, "family").clone());
+                    let summary = format!(
+                        "{} GB download · {} GB RAM\n{}\n{}",
+                        show(g(size, "download_gb")),
+                        show(g(size, "ram_needed_gb")),
+                        t(size, "about"),
+                        t(size, "on_this_pc")
+                    );
+                    a(card(
+                        t(size, "model"),
+                        &summary,
+                        if yes(size, "installed") {
+                            vec![("Installed", nav("models"))]
+                        } else {
+                            vec![("Review download", plan)]
+                        },
+                    ));
+                }
+            }
+            "Model catalog"
+        }
+        "planInstall" => {
+            let plan = g(&peer, "plan");
+            let mut submit = select(plan, &["model", "family", "context", "vision"]);
+            a(card(
+                "Install options",
+                &format!("Context · {} tokens", show(g(plan, "context"))),
+                vec![
+                    ("Host default", arg("context", "tokens", "default")),
+                    ("Set context", op("context")),
+                ],
+            ));
+            a(input("Context in tokens", "installContext"));
+            if yes(data, "images") {
+                let mut toggle = plan.clone();
+                put(&mut toggle, "vision", Bool(!yes(plan, "vision")));
+                a(card(
+                    "Vision",
+                    if yes(plan, "vision") { "On" } else { "Off" },
+                    vec![("Change", toggle)],
+                ))
+            }
+            put(&mut submit, "op", s("install"));
+            let mut load = submit.clone();
+            put(&mut load, "loadAfter", Bool(true));
+            let summary=format!("{} GB download · {} GB RAM\n{}\n{}\nStrata may unload running models when download begins.",show(g(data,"download_gb")),show(g(data,"ram_needed_gb")),t(data,"about"),if yes(g(data,"plan"),"disk_short"){"Insufficient disk space on this host."}else{t(data,"on_this_pc")});
+            a(card(
+                t(plan, "model"),
+                &summary,
+                if data == &Null {
+                    vec![]
+                } else {
+                    vec![("Download", submit), ("Download & load", load)]
+                },
+            ));
+            a(card("", "", vec![("Back to catalog", nav("catalog"))]));
+            "Download plan"
         }
         "expert" => {
             let model = t(&peer, "editing");
             a(card(
                 model,
                 "Changes apply the next time this model loads.",
-                vec![("Back to models", nav("models"))],
+                vec![
+                    ("GPUs & loading", arg("tuning", "model", model)),
+                    ("Back to models", nav("models")),
+                ],
             ));
             let mut section = "";
             for v in data.array().map(Vec::as_slice).unwrap_or(&[]) {
@@ -345,6 +731,11 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
             "Workspaces"
         }
         "providers" => {
+            a(card(
+                "Connect an API",
+                "The provider and key are saved by Strata on the selected computer.",
+                vec![("Add API", nav("provider"))],
+            ));
             for p in data.array().map(Vec::as_slice).unwrap_or(&[]) {
                 a(heading(first(p, &["label", "name", "id"])));
                 for v in list(p, "models") {
@@ -360,7 +751,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
             }
             a(card(
                 "Saved providers",
-                "Manage API credentials in Strata on this computer.",
+                "Credentials stay on the selected Strata host.",
                 vec![("Models", nav("models"))],
             ));
             "API models"
@@ -469,24 +860,16 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
         "turn" | "history" => {
             let history = page == "history";
             if !history {
-                let display = format!(
-                    "{}  •  {}  •  {}",
-                    t(&peer, "modelName"),
-                    if t(&peer, "thinking").is_empty() {
-                        "Auto"
-                    } else {
-                        t(&peer, "thinking")
-                    },
-                    t(&peer, "mode")
-                );
-                a(card(
-                    &display,
-                    t(data, "status"),
-                    vec![("Settings", nav("settings")), ("All chats", nav("chats"))],
-                ));
+                if yes(data, "saveError") {
+                    a(card(
+                        "Recent messages are not saved",
+                        "Check available space on the Strata computer.",
+                        vec![],
+                    ))
+                }
             }
             for entry in list(data, "lines") {
-                a(card(
+                let mut m = card(
                     match t(entry, "role") {
                         "user" => "You",
                         "assistant" => "Strata",
@@ -494,7 +877,9 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
                     },
                     t(entry, "text"),
                     vec![],
-                ))
+                );
+                put(&mut m, "messageRole", s(t(entry, "role")));
+                a(m)
             }
             if history {
                 a(card(
@@ -628,62 +1013,8 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
             "Tools"
         }
         _ => {
-            let tech = g(data, "telemetry");
-            let hw = g(data, "hardware");
-            if error.is_empty() && !matches!(data, Null) {
+            if error.is_empty() {
                 seconds = 2;
-                a(card(
-                    first(data, &["phaseLabel", "phase"]),
-                    t(data, "variantId"),
-                    vec![],
-                ));
-                a(heading("Live performance"));
-                a(metric("Output · tok/s", g(data, "outputTps")));
-                if list(data, "samples").len() > 1 {
-                    a(obj(vec![("samples", g(data, "samples").clone())]))
-                }
-                a(metric("Prompt · tok/s", g(data, "promptTps")));
-                a(metric("First token · ms", g(tech, "ttftMs")));
-                a(metric("Round trip · ms", &Num(elapsed.to_string())));
-                a(metric("GPU load · %", g(hw, "gpuLoad")));
-                a(metric("VRAM used · GB", g(hw, "vramUsedGb")));
-                a(metric("GPU temperature · °C", g(hw, "gpuTempC")));
-                a(metric("System RAM · GB", g(hw, "ramUsedGb")));
-                let pair = |key: &str, left: &str, right: &str| {
-                    s(&format!(
-                        "{} / {}",
-                        show(g(g(data, key), left)),
-                        show(g(g(data, key), right))
-                    ))
-                };
-                a(metric(
-                    "Context · tokens",
-                    &pair("context", "usedTokens", "maxTokens"),
-                ));
-                a(metric(
-                    "Running / waiting",
-                    &pair("queue", "running", "waiting"),
-                ));
-                a(metric(
-                    "Tokens in / out",
-                    &pair("totals", "tokensIn", "tokensOut"),
-                ));
-                a(card(
-                    "Metric source",
-                    &format!(
-                        "Throughput {}   •   Memory {}",
-                        show(g(tech, "throughput")),
-                        show(g(tech, "memory"))
-                    ),
-                    vec![],
-                ));
-                for v in list(data, "requests").iter().rev().take(6) {
-                    a(card(
-                        t(v, "model"),
-                        &format!("{}   {}", t(v, "client"), t(v, "state")),
-                        vec![],
-                    ))
-                }
             }
             "Live monitor"
         }
@@ -706,7 +1037,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, elapsed: u128) -
                 "{}:{page}:{}:{}",
                 t(&peer, "uid"),
                 t(&peer, "sessionId"),
-                if page == "expert" {
+                if matches!(page, "expert" | "tuning") {
                     t(&peer, "editing")
                 } else {
                     ""
@@ -736,11 +1067,7 @@ fn step(
     put(st, "forget", Null);
     match kind {
         "init" => {
-            put(
-                st,
-                "page",
-                s(if peer == Null { "hosts" } else { "monitor" }),
-            );
+            put(st, "page", s("turn"));
             return Ok(msg);
         }
         "nav" => {
@@ -748,6 +1075,30 @@ fn step(
             return Ok(msg);
         }
         "refresh" => return Ok(msg),
+        "window" => {
+            put(st, "window", g(event, "window").clone());
+            return Ok(msg);
+        }
+        "context" => {
+            let mut options = g(&peer, "plan").clone();
+            if t(event, "tokens") == "default" {
+                put(&mut options, "context", Null)
+            } else {
+                let value = form(inputs, "installContext")?
+                    .parse::<u32>()
+                    .map_err(|_| "Enter a context in tokens.")?;
+                if value == 0 {
+                    return Err("Context must be positive.".into());
+                }
+                put(&mut options, "context", Num(value.to_string()))
+            }
+            put(&mut peer, "plan", options)
+        }
+        "planInstall" => {
+            put(&mut peer, "plan", event.clone());
+            put(st, "page", s("planInstall"))
+        }
+        "protocol" => put(&mut peer, "protocol", g(event, "protocol").clone()),
         "forget" => {
             put(st, "forget", g(event, "uid").clone());
             return Ok(msg);
@@ -770,19 +1121,31 @@ fn step(
         }
         "choose" => {
             put(st, "selected", g(event, "uid").clone());
-            put(st, "page", s("monitor"));
+            put(st, "page", s("turn"));
             return Ok(msg);
         }
+        "suggest" => {
+            put(st, "suggested", g(event, "name").clone());
+            return Ok("Paste the private code shown by this companion.".into());
+        }
         "pair" => {
-            let name = form(inputs, "name")?;
+            let name = if t(inputs, "name").trim().is_empty() {
+                if t(st, "suggested").is_empty() {
+                    "Strata host".to_owned()
+                } else {
+                    t(st, "suggested").to_owned()
+                }
+            } else {
+                t(inputs, "name").trim().to_owned()
+            };
             let code = form(inputs, "code")?;
-            let (address, key) = link::decode(code)?;
+            let (_, key) = link::decode(code)?;
             if t(&call(code, &op("ping"))?, "protocol") != "sphere1" {
                 return Err("Unsupported companion".into());
             }
             let known = list(st, "peers")
                 .iter()
-                .find(|v| link::decode(t(v, "code")).is_ok_and(|(a, k)| a == address && k == key));
+                .find(|v| link::decode(t(v, "code")).is_ok_and(|(_, k)| k == key));
             peer = if let Some(old) = known {
                 old.clone()
             } else {
@@ -792,7 +1155,7 @@ fn step(
                     ("modelName", s("Host default")),
                 ])
             };
-            put(&mut peer, "name", s(&short(name, 60)));
+            put(&mut peer, "name", s(&short(&name, 60)));
             put(&mut peer, "code", s(code));
             put(st, "selected", g(&peer, "uid").clone());
             put(st, "page", s("monitor"));
@@ -823,6 +1186,14 @@ fn step(
             put(&mut peer, "thinking", Null);
             put(st, "page", s("turn"));
         }
+        "tuning" => {
+            put(&mut peer, "editing", g(event, "model").clone());
+            put(&mut peer, "loadPlan", obj(vec![]));
+            put(st, "page", s("tuning"))
+        }
+        "editLoad" => {
+            put(&mut peer, "loadPlan", g(event, "options").clone());
+        }
         "expert" => {
             put(&mut peer, "editing", g(event, "model").clone());
             put(st, "page", s("expert"))
@@ -832,6 +1203,10 @@ fn step(
                 put(&mut peer, k, g(event, k).clone())
             }
             put(st, "page", s("settings"))
+        }
+        "chooseMode" => {
+            put(&mut peer, "mode", g(event, "value").clone());
+            put(st, "page", s("turn"))
         }
         "budget" => put(&mut peer, "thinkingBudget", Null),
         "setBudget" => {
@@ -856,6 +1231,25 @@ fn step(
             if matches!(kind, "send" | "steer" | "queue") {
                 put(&mut q, "message", s(form(inputs, "message")?))
             }
+            if kind == "send"
+                && t(&peer, "modelName") == "Host default"
+                && t(&peer, "nativeModelId").is_empty()
+                && g(&peer, "remoteModel") == &Null
+            {
+                if let Ok(status) = call(t(&peer, "code"), &op("status")) {
+                    let b = g(&status, "backend");
+                    if list(&status, "instances").is_empty()
+                        && yes(b, "loaded")
+                        && !t(b, "connectionId").is_empty()
+                    {
+                        put(
+                            &mut q,
+                            "remoteModel",
+                            select(b, &["connectionId", "modelId"]),
+                        );
+                    }
+                }
+            }
             if kind == "send" {
                 for k in [
                     "mode",
@@ -870,9 +1264,28 @@ fn step(
                     }
                 }
             }
+            if kind == "load" && t(st, "page") == "tuning" {
+                let split = t(inputs, "layerSplit").trim();
+                if !split.is_empty() {
+                    put(&mut q, "layerSplit", s(split))
+                }
+            }
             if kind == "applyField" && event.get("value").is_err() {
                 let raw = form(inputs, field(event, "field")?)?;
-                let value = if t(event, "type") == "number" {
+                let value = if t(event, "type") == "array" {
+                    Arr(raw
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(s)
+                        .collect())
+                } else if t(event, "type") == "decimal" {
+                    let n = raw.parse::<f64>().map_err(|_| "Enter a number.")?;
+                    if !n.is_finite() {
+                        return Err("Enter a finite value.".into());
+                    }
+                    Num(n.to_string())
+                } else if t(event, "type") == "number" {
                     Num(raw
                         .parse::<i64>()
                         .map_err(|_| "Enter a whole number.")?
@@ -893,6 +1306,44 @@ fn step(
                     ]))
                 }
                 put(&mut q, "answers", Arr(answers))
+            }
+            if matches!(kind, "discoverProvider" | "saveProvider") {
+                put(
+                    &mut q,
+                    "protocol",
+                    s(if t(&peer, "protocol").is_empty() {
+                        "openai-chat"
+                    } else {
+                        t(&peer, "protocol")
+                    }),
+                );
+                for k in ["name", "baseUrl"] {
+                    put(&mut q, k, s(form(inputs, k)?))
+                }
+                put(&mut q, "apiKey", s(t(inputs, "apiKey").trim()));
+                if kind == "saveProvider" {
+                    let ids = if !t(event, "idSelected").is_empty() {
+                        t(event, "idSelected")
+                    } else {
+                        form(inputs, "modelIds")?
+                    };
+                    let models = ids
+                        .split([',', '\n'])
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(|id| obj(vec![("id", s(id)), ("name", s(id))]))
+                        .collect();
+                    put(&mut q, "models", Arr(models))
+                }
+            }
+            if kind == "servingKey" {
+                put(&mut q, "apiKey", s(form(inputs, "apiKey")?));
+            }
+            if kind == "setHost" && event.get("value").is_err() {
+                let n = form(inputs, t(event, "name"))?
+                    .parse::<u32>()
+                    .map_err(|_| "Enter a whole number.")?;
+                put(&mut q, "value", Num(n.to_string()));
             }
             if kind == "addMcp" {
                 for k in ["name", "address"] {
@@ -920,10 +1371,24 @@ fn step(
                 }
                 .into()
             }
+            if kind == "saveProvider" {
+                put(&mut peer, "foundModels", Null);
+                put(st, "page", s("providers"));
+            }
+            if kind == "discoverProvider" {
+                put(&mut peer, "foundModels", reply.clone());
+            }
+            if kind == "install" {
+                put(&mut peer, "plan", Null);
+                put(st, "page", s("models"));
+                msg = "Download requested on the selected Strata host.".into();
+            }
             if kind == "mode" {
                 put(&mut peer, "mode", g(event, "mode").clone())
             }
             if kind == "load" {
+                put(st, "page", s("models"));
+                put(&mut peer, "loadPlan", Null);
                 put(&mut peer, "loading", g(event, "model").clone());
                 if !yes(event, "multiple") {
                     put(&mut peer, "modelName", s("Host default"));
@@ -944,31 +1409,61 @@ fn step(
     save_peer(st, peer);
     Ok(msg)
 }
+fn server_summary(v: &Json) -> String {
+    let instances = list(v, "instances");
+    let active = instances
+        .iter()
+        .map(|m| first(m, &["label", "model", "apiModelId", "id"]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if active.is_empty() && yes(g(v, "backend"), "loaded") {
+        format!("Online · {}", t(g(v, "backend"), "modelId"))
+    } else if active.is_empty() {
+        "Online · No local model loaded".into()
+    } else {
+        format!("Online · {active}")
+    }
+}
 pub fn drive(v: &Json, mut call: impl FnMut(&str, &Json) -> Result<Json>) -> Json {
-    let mut st = select(g(v, "state"), &["peers", "page", "selected", "forget"]);
+    let mut st = select(
+        g(v, "state"),
+        &["peers", "page", "selected", "forget", "window", "suggested"],
+    );
     let action = g(v, "action");
     let result = step(&mut st, action, g(v, "inputs"), &mut call);
     let clear = result.is_ok()
         && matches!(
             t(action, "op"),
-            "pair" | "send" | "steer" | "queue" | "answer" | "addMcp"
+            "pair"
+                | "send"
+                | "steer"
+                | "queue"
+                | "answer"
+                | "addMcp"
+                | "saveProvider"
+                | "servingKey"
         );
     let (mut error, msg) = match result {
         Ok(x) => (String::new(), x),
         Err(e) => (e, String::new()),
     };
     let peer = selected(&st);
-    if peer == Null {
+    if peer == Null && t(&st, "page") != "turn" {
         put(&mut st, "page", s("hosts"))
     }
     let page = t(&st, "page");
     let mut data = Null;
     let start = Instant::now();
-    if !matches!(page, "hosts" | "settings")
-        && !(page == "turn" && t(&peer, "sessionId").is_empty())
+    if !matches!(
+        page,
+        "hosts" | "settings" | "agent" | "modes" | "app" | "provider"
+    ) && !(page == "turn" && t(&peer, "sessionId").is_empty())
     {
         let mut q = op(page);
-        if page == "expert" {
+        if page == "planInstall" {
+            q = g(&peer, "plan").clone();
+        }
+        if matches!(page, "expert" | "tuning") {
             put(&mut q, "model", g(&peer, "editing").clone())
         }
         if page == "turn" || page == "history" {
@@ -980,7 +1475,305 @@ pub fn drive(v: &Json, mut call: impl FnMut(&str, &Json) -> Result<Json>) -> Jso
             _ => {}
         }
     }
+    if page == "hosts" {
+        data = obj(vec![]);
+        #[cfg(target_os = "android")]
+        put(&mut data, "nearby", discovery::nearby());
+        if peer != Null {
+            let status = match call(t(&peer, "code"), &op("status")) {
+                Ok(v)
+                    if !t(g(&peer, "remoteModel"), "modelId").is_empty()
+                        && list(&v, "instances").is_empty()
+                        && !yes(g(&v, "backend"), "loaded") =>
+                {
+                    format!("Online · API · {}", t(&peer, "modelName"))
+                }
+                Ok(v) => server_summary(&v),
+                Err(e) => {
+                    if e.contains("recognize") {
+                        "Connected · companion update available".into()
+                    } else {
+                        format!("Offline · {e}")
+                    }
+                }
+            };
+            put(&mut data, "serverStatus", s(&status));
+        }
+    }
     let mut screen = render(&st, &data, &error, &msg, start.elapsed().as_millis());
     put(&mut screen, "clear", Bool(clear));
+    put(&mut screen, "mode", s(t(&peer, "mode")));
+    put(&mut screen, "model", s(t(&peer, "modelName")));
+    put(&mut screen, "effort", s(t(&peer, "thinking")));
+    put(&mut screen, "live", Bool(yes(&data, "live")));
+    put(&mut screen, "status", s(t(&data, "status")));
+    put(
+        &mut screen,
+        "hasSession",
+        Bool(!t(&peer, "sessionId").is_empty()),
+    );
+    put(
+        &mut screen,
+        "canSend",
+        Bool(peer != Null && (data != Null || t(&peer, "sessionId").is_empty())),
+    );
+    if page == "monitor" && data != Null {
+        let n = show(g(&st, "window"))
+            .parse::<usize>()
+            .unwrap_or(10)
+            .clamp(5, 50);
+        put(&mut screen, "dashboard", monitor::overview(&data, n));
+    }
+    if page == "turn" && peer != Null && error.is_empty() {
+        match call(t(&peer, "code"), &op("monitor")) {
+            Ok(measured) => {
+                put(&mut screen, "rate", s(&monitor::badge(&measured)));
+                put(&mut screen, "phase", s(t(&measured, "phaseLabel")));
+                if !yes(&data, "live") {
+                    if let Ok(host) = call(t(&peer, "code"), &op("status")) {
+                        let phase = if !t(g(&peer, "remoteModel"), "modelId").is_empty() {
+                            format!("Online · API · {}", t(&peer, "modelName"))
+                        } else {
+                            server_summary(&host)
+                        };
+                        put(&mut screen, "phase", s(&phase));
+                        if t(&peer, "modelName") == "Host default" {
+                            if yes(g(&host, "backend"), "loaded") {
+                                put(
+                                    &mut screen,
+                                    "model",
+                                    g(g(&host, "backend"), "modelId").clone(),
+                                )
+                            }
+                            if let Some(model) = list(&host, "instances")
+                                .iter()
+                                .find(|m| t(m, "id") == t(&host, "defaultId"))
+                            {
+                                put(
+                                    &mut screen,
+                                    "model",
+                                    s(first(model, &["label", "model", "id"])),
+                                );
+                            }
+                        }
+                    }
+                }
+                put(
+                    &mut screen,
+                    "seconds",
+                    Num(if yes(&data, "live") { "1" } else { "3" }.into()),
+                );
+            }
+            Err(_) => {
+                put(&mut screen, "phase", s("Host unavailable"));
+                put(&mut screen, "seconds", Num("6".into()))
+            }
+        }
+    }
     obj(vec![("state", st), ("view", screen)])
+}
+
+fn tuning(peer: &Json, data: &Json, editing: bool) -> Vec<Json> {
+    let mut out = Vec::new();
+    if data == &Null {
+        return out;
+    }
+    let id = t(peer, "editing");
+    let model = list(data, "models")
+        .iter()
+        .find(|m| t(m, "model") == id)
+        .unwrap_or(&Null);
+    let draft = g(peer, "loadPlan");
+    let opts = if editing { draft } else { &Null };
+    let pick = |key: &str, value: Json| {
+        let mut o = select(opts, &["gpuRoles", "resourceProfile", "vision"]);
+        put(&mut o, key, value);
+        obj(vec![("op", s("editLoad")), ("options", o)])
+    };
+    let values = g(data, "values");
+    if editing {
+        out.push(card(id,"Changes below take effect when you load this model. Expert settings are saved on the host.",vec![("Expert settings",arg("expert","model",id)),("Reset choices",arg("tuning","model",id))]));
+    } else {
+        out.push(card(
+            t(peer, "name"),
+            &format!(
+                "{}\n{} GB RAM · {} GB free disk",
+                t(g(data, "cpu"), "name"),
+                show(g(data, "ram_gb")),
+                show(g(data, "disk_free_gb"))
+            ),
+            vec![
+                ("Server settings", nav("hostSettings")),
+                ("Model sharing", nav("network")),
+            ],
+        ));
+    }
+    let cards = list(data, "gpus");
+    if cards.is_empty() {
+        out.push(card(
+            "Graphics cards",
+            "Strata did not report any GPUs on this host.",
+            vec![],
+        ))
+    }
+    let roles = if g(opts, "gpuRoles") != &Null {
+        g(opts, "gpuRoles")
+    } else {
+        g(model, "gpuRoles")
+    };
+    for gpu in cards {
+        let index = show(g(gpu, "index"));
+        let role = t(roles, &index);
+        let vendor = t(data, "engine_vendor");
+        let compatible =
+            vendor.is_empty() || t(gpu, "vendor").is_empty() || vendor == t(gpu, "vendor");
+        let mut buttons = vec![];
+        let mut info = format!(
+            "{} GB VRAM · {} GB free",
+            show(g(gpu, "vram_gb")),
+            g(gpu, "free_gb")
+                .string()
+                .parse::<f64>()
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|_| "—".into())
+        );
+        if !compatible {
+            info.push_str("\nDifferent vendor from this engine")
+        }
+        if !t(gpu, "problem").is_empty() {
+            info.push_str(&format!("\n{}", t(gpu, "problem")))
+        }
+        if editing && compatible {
+            info.push_str(&format!(
+                "\nRole · {}",
+                if !role.is_empty() {
+                    role
+                } else if roles == &Null {
+                    "Host default"
+                } else {
+                    "off"
+                }
+            ));
+            for (label, value) in [("Main", "main"), ("Helper", "helper"), ("Off", "off")] {
+                let mut next = obj(vec![]);
+                for other in cards {
+                    let key = show(g(other, "index"));
+                    if vendor != "" && t(other, "vendor") != "" && vendor != t(other, "vendor") {
+                        continue;
+                    }
+                    let old = t(roles, &key);
+                    let chosen = if key == index {
+                        value
+                    } else if old == "main" && value == "main" {
+                        "helper"
+                    } else if old.is_empty() {
+                        "off"
+                    } else {
+                        old
+                    };
+                    put(&mut next, &key, s(chosen));
+                }
+                buttons.push((label, pick("gpuRoles", next)))
+            }
+        }
+        out.push(card(
+            &format!("GPU {index} · {}", t(gpu, "name")),
+            &info,
+            buttons,
+        ))
+    }
+    if !editing {
+        out.push(heading("Load configuration"));
+        for m in list(data, "models").iter().filter(|m| yes(m, "ready")) {
+            let mid = t(m, "model");
+            out.push(card(
+                first(m, &["label", "name", "model"]),
+                mid,
+                vec![
+                    ("Configure load", arg("tuning", "model", mid)),
+                    ("Expert settings", arg("expert", "model", mid)),
+                ],
+            ));
+        }
+        if !list(data, "models").iter().any(|m| yes(m, "ready")) {
+            out.push(card(
+                "No prepared model",
+                "Per-model controls become editable when Strata has a prepared quant.",
+                vec![("Model catalog", nav("catalog"))],
+            ));
+        }
+        let mut group = "";
+        for f in list(data, "fields")
+            .iter()
+            .filter(|f| g(f, "supported") != &Bool(false))
+        {
+            if t(f, "group") != group {
+                group = t(f, "group");
+                out.push(heading(group))
+            }
+            out.push(card(t(f, "label"), t(f, "hint"), vec![]));
+        }
+        return out;
+    }
+    let profile = if t(opts, "resourceProfile").is_empty() {
+        t(model, "resourceProfile")
+    } else {
+        t(opts, "resourceProfile")
+    };
+    let vision = if !t(opts, "vision").is_empty() {
+        t(opts, "vision")
+    } else if g(model, "visionEnabled") == &Bool(false) {
+        "no"
+    } else {
+        t(model, "visionDevice")
+    };
+    out.push(card(
+        "Resource profile",
+        if profile == "" {
+            "Host default"
+        } else {
+            profile
+        },
+        vec![
+            ("Work", pick("resourceProfile", s("work"))),
+            ("Performance", pick("resourceProfile", s("performance"))),
+        ],
+    ));
+    out.push(card(
+        "Vision",
+        if vision == "" { "Host default" } else { vision },
+        vec![
+            ("On", pick("vision", s("yes"))),
+            ("GPU", pick("vision", s("gpu"))),
+            ("CPU", pick("vision", s("cpu"))),
+            ("Off", pick("vision", s("no"))),
+        ],
+    ));
+    let mut load = select(opts, &["gpuRoles", "resourceProfile", "vision"]);
+    put(&mut load, "op", s("load"));
+    put(&mut load, "model", s(id));
+    if cards.len() > 1 {
+        let split = t(values, "layer_split");
+        out.push(card("Layer split",&format!("Saved · {}\nWhen assigning cards, enter auto or one split point per boundary, e.g. 16,32.",if split.is_empty(){"auto"}else{split}),vec![]));
+        if g(opts, "gpuRoles") != &Null {
+            if !split.is_empty() {
+                put(&mut load, "layerSplit", s(split))
+            }
+            out.push(input("Layer split for this load", "layerSplit"));
+        }
+    }
+    let mut alongside = load.clone();
+    put(&mut alongside, "multiple", Bool(true));
+    out.push(card(
+        "Launch",
+        &format!(
+            "Memory mode · {}\nGPU order · {}\nVRAM reserve · {} MiB\nParallel slots · {}",
+            show(g(model, "lowRamMode")),
+            show(g(values, "gpu_order")),
+            show(g(values, "vram_reserve_mib")),
+            show(g(values, "parallel"))
+        ),
+        vec![("Load / switch", load), ("Load alongside", alongside)],
+    ));
+    out
 }

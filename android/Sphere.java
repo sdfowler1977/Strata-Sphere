@@ -21,13 +21,42 @@ import org.json.*;
 public final class Sphere extends Activity {
     static { System.loadLibrary("sphere"); }
     private static native byte[] render(byte[] data);
-    static final int BG=0xff09161e, PANEL=0xff112630, EDGE=0xff233c48, MINT=0xff73e9ca, INK=0xfff2f7f8, DIM=0xffacc3cd, WARM=0xffffba7b;
+    boolean dark;
+    int BG,PANEL,EDGE,MINT,INK,DIM,WARM,GLASS,ON;
+    LinearLayout surface,footer,composer;
+    EditText message;
+    ImageButton send;
+    TextView heading,status;
+    Button model,agent,mode,rate;
+    JSONObject waiting;
+    boolean automatic;
+    boolean connected(){return !view.optString("host").isEmpty();}
+    boolean chat(){return "turn".equals(page);}
+    boolean live(){return view.optBoolean("live");}
+    void theme(){
+        dark=(getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        BG=dark?0xff0e1113:0xfff9fafb;
+        PANEL=dark?0xff161a1d:0xffffffff;
+        EDGE=dark?0xff2a3036:0xffdee5ee;
+        INK=dark?0xffeef1f3:0xff221e1f;
+        DIM=dark?0xffa9b3bb:0xff646970;
+        MINT=dark?0xff34d399:0xff0c8a60;
+        WARM=dark?0xfff8c96a:0xff8a5a00;
+        GLASS=dark?0xdb161a1d:0xdfffffff;
+        ON=dark?0xff052e20:0xffffffff;
+        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        if(Build.VERSION.SDK_INT>=30){
+            android.view.WindowInsetsController c=getWindow().getDecorView().getWindowInsetsController();
+            int flags=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if(c!=null)c.setSystemBarsAppearance(dark?0:flags,flags);else getWindow().getDecorView().post(()->{android.view.WindowInsetsController attached=getWindow().getDecorView().getWindowInsetsController();if(attached!=null)attached.setSystemBarsAppearance(dark?0:flags,flags);});
+        }else if(!dark)getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    }
     final Handler clock=new Handler(Looper.getMainLooper());
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     final HashMap<String,String> drafts=new HashMap<>();
     final HashMap<String,EditText> edits=new HashMap<>();
-    final ArrayList<Button> tabs=new ArrayList<>();
-    LinearLayout root,content,bar;
+
+    LinearLayout root,content;
     ScrollView scroll;
     TextView title,host;
     ProgressBar busy;
@@ -54,8 +83,13 @@ public final class Sphere extends Activity {
     Button button(String name,boolean primary,JSONObject event){
         Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextSize(14);b.setMinimumWidth(0);b.setMinWidth(0);
         b.setPadding(dp(15),dp(9),dp(15),dp(9));b.setMinHeight(dp(46));
-        b.setBackground(panel(primary?MINT:EDGE,15,0));b.setTextColor(primary?BG:INK);
-        b.setOnClickListener(v->submit(event,false));return b;
+        b.setBackground(panel(PANEL,10,EDGE));b.setTextColor(MINT);
+        b.setOnClickListener(v->{
+            if("sharedProfile".equals(event.optString("op"))){
+                Intent local=new Intent();local.setClassName(this,"com.local.client.Activity");
+                local.putExtra("sphere.page","shared");local.putExtra("sphere.url",event.optString("url"));startActivity(local);
+            }else submit(event,false);
+        });return b;
     }
     JSONObject action(String op){
         JSONObject a=new JSONObject();try{a.put("op",op);}catch(Exception ignored){}return a;
@@ -66,33 +100,107 @@ public final class Sphere extends Activity {
     LinearLayout.LayoutParams gap(int w,int h,int top){
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(w,h);p.topMargin=dp(top);return p;
     }
+    Button plain(String text,Runnable action){
+        Button b=new Button(this);b.setText(text);b.setTextSize(12);b.setAllCaps(false);b.setTextColor(MINT);b.setMinHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(8),0,dp(8),0);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf((MINT&0xffffff)|0x33000000),panel(PANEL,10,EDGE),null));
+        b.setOnClickListener(v->action.run());return b;
+    }
+    int drawable(String name){return getResources().getIdentifier(name,"drawable",getPackageName());}
+    ImageButton icon(String resource,String description,Runnable action){
+        ImageButton button=new ImageButton(this);button.setContentDescription(description);button.setTooltipText(description);
+        button.setImageResource(drawable(resource));button.setImageTintList(android.content.res.ColorStateList.valueOf(MINT));
+        button.setBackground(panel(Color.TRANSPARENT,24,0));button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setPadding(dp(12),dp(12),dp(12),dp(12));button.setMinimumWidth(dp(48));button.setMinimumHeight(dp(48));
+        button.setOnClickListener(v->action.run());return button;
+    }
+    void go(String where){
+        if(where.equals("phone")||where.equals("localModels")||where.equals("localNew")){
+            Intent local=new Intent();local.setClassName(this,"com.local.client.Activity");
+            local.putExtra("sphere.page",where.equals("localModels")?"models":where.equals("localNew")?"new":"chat");
+            startActivity(local);return;
+        }
+        if(where.startsWith("!")){submit(action(where.substring(1)),false);return;}
+        submit(dest(connected()||where.equals("turn")?where:"hosts"),false);
+    }
+    void menu(String name,String... pairs){
+        android.app.AlertDialog.Builder d=new android.app.AlertDialog.Builder(this,dark?android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK:android.app.AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);
+        ScrollView scroll=new ScrollView(this);LinearLayout options=layout(true);scroll.addView(options,-1,-2);
+        options.setPadding(dp(16),dp(8),dp(16),dp(8));options.setBackgroundColor(BG);
+        d.setTitle(name).setView(scroll).setNegativeButton("Close",null);
+        android.app.AlertDialog dialog=d.create();
+        for(int i=0;i<pairs.length;i+=2){final String page=pairs[i+1];Button b=plain(pairs[i],()->{dialog.dismiss();go(page);});
+            options.addView(b,gap(-1,-2,8));}
+        dialog.show();
+    }
+    void navigation(){
+        menu("Strata-Sphere","Chat","turn","History","chats","Workspace","workspaces","Remote","hosts","App settings","app","Agent settings","agent","Strata models","models","GPUs & loading","hardware","Analytics","monitor","Phone & API chat","phone");
+    }
+    void chooseModel(){
+        menu("Choose LLM","Strata models","models","Download models","catalog","Model sharing","network","Strata APIs","providers","Add API to Strata","provider","AI Core & phone models","localModels","Add API on this phone","localNew");
+    }
+    void extras(){
+        if(live())menu("Conversation actions","Send instructions","!steer","Queue message","!queue","Stop task","!stop","Chat settings","settings","Tools & MCP","tools");
+        else menu("Conversation actions","New chat","!new","Workspace","workspaces","Chat settings","settings","Tools & MCP","tools","Scheduled tasks","tasks","Phone & API chat","phone");
+    }
+    Button foot(String text,String description,Runnable cb){
+        Button b=plain(text,cb);b.setContentDescription(description);b.setBackgroundColor(Color.TRANSPARENT);b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
+        footer.addView(b,new LinearLayout.LayoutParams(0,-1,1));return b;
+    }
     @Override public void onCreate(Bundle bundle){
-        super.onCreate(bundle);
-        root=layout(true);root.setGravity(Gravity.TOP);root.setBackgroundColor(BG);
+        super.onCreate(bundle);theme();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        FrameLayout scene=new FrameLayout(this);scene.setBackgroundColor(BG);
+        ImageView wallpaper=new ImageView(this);wallpaper.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        wallpaper.setImageResource(drawable(dark?"wallpaper_dark":"wallpaper_light"));scene.addView(wallpaper,-1,-1);
+        root=layout(true);root.setGravity(Gravity.TOP);root.setPadding(dp(8),0,dp(8),dp(8));root.setFocusableInTouchMode(true);
         if(Build.VERSION.SDK_INT>=35)root.setOnApplyWindowInsetsListener((v,i)->{
             android.graphics.Insets z=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.ime()|WindowInsets.Type.displayCutout());
-            v.setPadding(z.left,z.top,z.right,z.bottom);return WindowInsets.CONSUMED;});
-        LinearLayout head=layout(false);head.setPadding(dp(18),dp(14),dp(15),dp(10));
-        LinearLayout names=layout(true);
-        TextView logo=label("STRATA-SPHERE",12,MINT,true);logo.setLetterSpacing(.15f);names.addView(logo);
-        title=label("Computers",26,INK,true);names.addView(title,gap(-1,-2,6));
-        host=label("Private link",14,DIM,false);host.setSingleLine();names.addView(host,gap(-1,-2,4));
-        head.addView(names,new LinearLayout.LayoutParams(0,-2,1));
-        head.addView(button("Refresh",false,action("refresh")));root.addView(head);
-        busy=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);busy.setIndeterminate(true);
-        busy.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(MINT));root.addView(busy,-1,dp(3));
-        scroll=new ScrollView(this);content=layout(true);content.setGravity(Gravity.TOP);
-        content.setPadding(dp(16),0,dp(16),dp(24));scroll.addView(content,-1,-2);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        bar=layout(false);bar.setPadding(dp(5),dp(9),dp(5),dp(10));bar.setBackgroundColor(PANEL);
-        String[] pages={"hosts","models","chats","monitor","tools"};
-        String[] labels={"Hosts","Models","Chats","Live","Tools"};
-        for(int i=0;i<pages.length;i++){
-            Button b=button(labels[i],false,dest(pages[i]));b.setTextSize(13);b.setPadding(0,0,0,0);
-            b.setTag(pages[i]);tabs.add(b);bar.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
-        }
-        root.addView(bar);setContentView(root);
+            v.setPadding(dp(8)+z.left,z.top,dp(8)+z.right,dp(8)+z.bottom);return WindowInsets.CONSUMED;});
+        LinearLayout head=layout(false);head.setBackground(panel(GLASS,12,EDGE));
+        head.addView(icon("actions","Navigation",this::navigation),dp(48),dp(48));
+        LinearLayout names=layout(true);names.setGravity(Gravity.CENTER_VERTICAL);names.setPadding(dp(4),0,dp(4),0);
+        title=label("Strata-Sphere",16,INK,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);names.addView(title);
+        host=label("",10,DIM,false);host.setSingleLine();host.setEllipsize(TextUtils.TruncateAt.END);names.addView(host);
+        names.setOnClickListener(v->{if(chat())chooseModel();else go("!refresh");});
+        head.addView(names,new LinearLayout.LayoutParams(0,-1,1));
+        head.addView(icon("history","Chat history",()->go("chats")),dp(48),dp(48));
+        head.addView(icon("message","Edit connection",()->go("hosts")),dp(48),dp(48));
+        root.addView(head,gap(-1,dp(48),6));
+        busy=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);busy.setIndeterminate(true);busy.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(MINT));
+        root.addView(busy,gap(-1,dp(3),2));surface=layout(true);surface.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams main=new LinearLayout.LayoutParams(-1,0,1);main.topMargin=dp(3);root.addView(surface,main);
+        heading=label("CONVERSATION",12,INK,false);heading.setLetterSpacing(.12f);heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));heading.setPadding(dp(16),dp(4),dp(16),0);
+        surface.addView(heading,-1,dp(36));
+        scroll=new ScrollView(this);scroll.setFillViewport(true);content=layout(true);content.setGravity(Gravity.TOP);
+        scroll.addView(content,-1,-2);surface.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        status=label("",11,DIM,false);status.setMaxLines(2);status.setPadding(dp(12),dp(4),dp(12),dp(4));status.setOnClickListener(v->go("monitor"));surface.addView(status,-1,-2);
+        footer=layout(false);footer.setPadding(dp(12),0,dp(12),0);
+        model=foot("Choose LLM ▾","Change chat model",this::chooseModel);model.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        agent=foot("Agent ▾","Agent settings",()->go("settings"));
+        mode=foot("Manual ▾","Strata mode",()->go("modes"));
+        rate=foot("— tok/s","Analytics",()->go("monitor"));rate.setSingleLine(false);rate.setMaxLines(2);rate.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);rate.setTextColor(DIM);
+        surface.addView(footer,-1,dp(56));
+        composer=layout(false);composer.setGravity(Gravity.BOTTOM);composer.setPadding(dp(4),dp(4),dp(4),dp(4));composer.setBackground(panel(PANEL,12,EDGE));
+        composer.addView(icon("addition","Conversation actions",this::extras),dp(48),dp(48));
+        message=new EditText(this);message.setTextColor(INK);message.setHintTextColor(DIM);message.setTextSize(16);message.setHint("Ask anything");
+        message.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        message.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);message.setMinLines(1);message.setMaxLines(3);message.setMinHeight(dp(48));message.setBackgroundColor(Color.TRANSPARENT);message.setPadding(dp(8),dp(10),dp(8),dp(10));message.setSaveEnabled(false);
+        composer.addView(message,new LinearLayout.LayoutParams(0,-2,1));
+        send=icon("arrow_up","Send",()->{if(!connected())go("hosts");else if(live()&&message.length()==0)go("!stop");else go(live()?"!steer":"!send");});
+        send.setBackground(panel(MINT,10,0));send.setImageTintList(android.content.res.ColorStateList.valueOf(ON));
+        message.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){updateSend();}public void afterTextChanged(Editable e){}});
+        composer.addView(send,dp(48),dp(48));LinearLayout.LayoutParams cp=gap(-1,-2,0);cp.setMargins(dp(8),0,dp(8),dp(8));surface.addView(composer,cp);
+        scene.addView(root,-1,-1);setContentView(scene);root.requestFocus();
         try{state=load();ready=true;submit(action("init"),false);}
-        catch(Exception e){busy.setVisibility(View.INVISIBLE);content.addView(label("Android could not open your saved links. Unlock the phone and reopen Strata-Sphere.",16,WARM,false));}
+        catch(Exception e){busy.setVisibility(View.INVISIBLE);content.addView(label("Android could not open saved links. Unlock the phone and retry.",16,WARM,false));}
+    }
+    void updateSend(){
+        if(send==null)return;
+        boolean cancel=live()&&message.length()==0;
+        send.setImageResource(drawable(cancel?"cancellation":"arrow_up"));
+        send.setContentDescription(cancel?"Stop":live()?"Send instructions":"Send");
+        send.setEnabled(!connected()||view.optBoolean("canSend"));
     }
     SecretKey key()throws Exception{
         KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);
@@ -118,13 +226,13 @@ public final class Sphere extends Activity {
     void schedule(){clock.removeCallbacks(poll);if(visible&&interval>0&&!running)clock.postDelayed(poll,interval*1000L);}
     void submit(JSONObject event,boolean auto){
         if(!ready||closed)return;
-        if(running){if(!auto)Toast.makeText(this,"Waiting for the computer…",Toast.LENGTH_SHORT).show();return;}
+        if(running){if(!auto&&automatic)waiting=event;else if(!auto)Toast.makeText(this,"Waiting for the computer…",Toast.LENGTH_SHORT).show();return;}automatic=auto;
         clock.removeCallbacks(poll);running=true;if(!auto)busy.setVisibility(View.VISIBLE);
         JSONObject fields=new JSONObject();
         for(Map.Entry<String,EditText> e:edits.entrySet()){
             String x=e.getValue().getText().toString();
             try{fields.put(e.getKey(),x);}catch(Exception ignored){}
-            drafts.put(draft+"/"+e.getKey(),x);
+            if(!e.getKey().equals("code")&&!e.getKey().equals("apiKey"))drafts.put(draft+"/"+e.getKey(),x);
         }
         final JSONObject prev=state;
         worker.execute(()->{
@@ -141,11 +249,12 @@ public final class Sphere extends Activity {
                     for(Map.Entry<String,EditText> e:edits.entrySet()){
                         String x=e.getValue().getText().toString();
                         if(v.optBoolean("clear")&&(event.optString("op").equals("answer")?e.getKey().startsWith("q:"+event.optString("callId")+":"):!e.getKey().startsWith("q:"))&&x.equals(fields.optString(e.getKey()))){x="";e.getValue().setText("");}
-                        drafts.put(draft+"/"+e.getKey(),x);
+                        if(!e.getKey().equals("code")&&!e.getKey().equals("apiKey"))drafts.put(draft+"/"+e.getKey(),x);
                     }
                     show(v,auto);
+                    if(waiting!=null){JSONObject command=waiting;waiting=null;submit(command,false);}
                 });
-            }catch(Exception e){runOnUiThread(()->{if(!closed){running=false;busy.setVisibility(View.INVISIBLE);
+            }catch(Exception e){runOnUiThread(()->{if(!closed){running=false;waiting=null;busy.setVisibility(View.INVISIBLE);
                 Toast.makeText(this,"Could not update this view. Check the session before repeating an action.",Toast.LENGTH_LONG).show();}});}
         });
     }
@@ -156,7 +265,7 @@ public final class Sphere extends Activity {
             if(x==null){
                 x=new EditText(this);x.setHintTextColor(DIM);x.setTextColor(INK);x.setTextSize(16);
                 x.setBackground(panel(BG,15,EDGE));x.setPadding(dp(15),dp(13),dp(15),dp(13));x.setMinHeight(dp(52));x.setMaxLines(6);
-                x.setInputType(key.equals("code")?InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                x.setInputType((key.equals("code")||key.equals("apiKey"))?InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
                 x.setSaveEnabled(false);x.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
                 x.setText(drafts.getOrDefault(draft+"/"+key,""));x.setSelection(x.length());edits.put(key,x);
             }
@@ -165,34 +274,21 @@ public final class Sphere extends Activity {
         if(item.has("heading")){
             TextView h=label(item.optString("heading"),17,MINT,true);h.setPadding(dp(3),dp(11),0,dp(1));return h;
         }
-        if(item.has("samples")){
-            JSONArray samples=item.optJSONArray("samples");
-            View graph=new View(this){
-                final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
-                @Override protected void onDraw(Canvas canvas){
-                    super.onDraw(canvas);
-                    float left=dp(10), y=getHeight()-dp(9), width=getWidth()-2*left,h=getHeight()-dp(18);
-                    double max=1;
-                    for(int k=0;k<samples.length();k++)max=Math.max(max,samples.optDouble(k,0));
-                    pen.setColor(EDGE);pen.setStrokeWidth(dp(1));
-                    for(int k=0;k<3;k++)canvas.drawLine(left,y-k*h/2,left+width,y-k*h/2,pen);
-                    pen.setColor(MINT);pen.setStrokeWidth(dp(2));pen.setStrokeCap(Paint.Cap.ROUND);
-                    float px=0,py=0;
-                    for(int k=0;k<samples.length();k++){
-                        float x=left+k*width/(samples.length()-1);
-                        float z=y-(float)(h*samples.optDouble(k,0)/max);
-                        if(k>0)canvas.drawLine(px,py,x,z,pen);
-                        px=x;py=z;
-                    }
-                }
-                @Override protected void onMeasure(int w,int h){setMeasuredDimension(MeasureSpec.getSize(w),dp(84));}
-            };
-            graph.setBackground(panel(PANEL,15,0));graph.setContentDescription("Recent output tokens per second");return graph;
+        if(item.optBoolean("welcome")){
+            LinearLayout intro=layout(true);intro.setGravity(Gravity.CENTER);intro.setPadding(dp(16),dp(20),dp(16),dp(20));
+            TextView brand=label("Start a conversation",22,INK,true);brand.setGravity(Gravity.CENTER);intro.addView(brand);
+            TextView help=label(connected()?view.optString("host")+" · "+view.optString("model"):"Connect a Strata computer or choose a model on this phone.",15,DIM,false);
+            help.setGravity(Gravity.CENTER);intro.addView(help,gap(-1,-2,6));
+            if(!connected()){
+                intro.addView(plain("Connect to Strata",()->go("hosts")),gap(-1,-2,12));
+                intro.addView(plain("AI Core & other APIs",this::chooseModel),gap(-1,-2,8));
+            }
+            return intro;
         }
-        if(item.has("metric")){
-            LinearLayout row=layout(false);row.setPadding(dp(16),dp(12),dp(16),dp(12));row.setBackground(panel(PANEL,15,0));
-            row.addView(label(item.optString("metric"),14,DIM,false),new LinearLayout.LayoutParams(0,-2,1));
-            row.addView(label(item.optString("value"),21,MINT,true));return row;
+        if(item.optString("messageRole").length()>0){
+            LinearLayout line=layout(true);line.setPadding(dp(6),dp(6),dp(6),dp(4));
+            line.addView(label(item.optString("title"),12,MINT,true));
+            TextView prose=label(item.optString("body"),16,INK,false);prose.setTextIsSelectable(true);line.addView(prose,gap(-1,-2,3));return line;
         }
         LinearLayout card=layout(true);String name=item.optString("title"),body=item.optString("body");
         boolean box=!(name.isEmpty()&&body.isEmpty());
@@ -203,26 +299,66 @@ public final class Sphere extends Activity {
         }
         JSONArray buttons=item.optJSONArray("actions");
         if(buttons!=null&&buttons.length()>0){
-            HorizontalScrollView sc=new HorizontalScrollView(this);LinearLayout actions=layout(false);
+            LinearLayout actions=null;
+            int remaining=0,available=Math.max(dp(120),(scroll.getWidth()>0?scroll.getWidth():getResources().getDisplayMetrics().widthPixels)-dp(box?88:58));
             for(int j=0;j<buttons.length();j++){
-                JSONObject b=buttons.optJSONObject(j);LinearLayout.LayoutParams p=gap(-2,-2,0);p.rightMargin=dp(8);
-                actions.addView(button(b.optString("label"),j==0,b.optJSONObject("action")),p);
+                JSONObject b=buttons.optJSONObject(j);
+                Button action=button(b.optString("label"),j==0,b.optJSONObject("action"));
+                action.measure(View.MeasureSpec.makeMeasureSpec(available,View.MeasureSpec.AT_MOST),View.MeasureSpec.UNSPECIFIED);
+                int needed=action.getMeasuredWidth()+dp(8);
+                if(actions==null || remaining<needed){
+                    actions=layout(false);card.addView(actions,gap(-1,-2,j==0?(box?12:0):6));remaining=available;
+                }
+                LinearLayout.LayoutParams p=gap(-2,-2,0);p.rightMargin=dp(8);actions.addView(action,p);remaining-=needed;
             }
-            sc.addView(actions);card.addView(sc,gap(-1,-2,box?12:0));
         }
         return card;
     }
+    String pretty(String v,String fallback){return v.isEmpty()?fallback:v.substring(0,1).toUpperCase(Locale.ROOT)+v.substring(1);}
     void show(JSONObject v,boolean auto){
         String next=v.optString("page"),scope=v.optString("draft");
         boolean change=!next.equals(page)||!scope.equals(draft);
         boolean bottom=content.getHeight()-scroll.getHeight()-scroll.getScrollY()<dp(96);
-        if(change){content.removeAllViews();edits.clear();}
-        view=v;draft=scope;page=next;interval=v.optInt("seconds");
-        title.setText(v.optString("title"));host.setText(v.optString("host").isEmpty()?"Private link":v.optString("host"));
-        for(Button b:tabs){
-            boolean on=b.getTag().equals(v.optString("section"));b.setTextColor(on?BG:DIM);b.setBackground(panel(on?MINT:PANEL,15,0));
+        if(change){
+            content.removeAllViews();edits.clear();root.requestFocus();
+            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
         }
-        JSONArray rows=v.optJSONArray("cards");HashSet<String> used=new HashSet<>();
+        view=v;draft=scope;page=next;interval=v.optInt("seconds");
+        String selected=v.optString("model");if(selected.equals("Host default"))selected="Strata";
+        title.setText(chat()?(selected.isEmpty()?"Strata-Sphere":selected):v.optString("title"));
+        host.setText(v.optString("host"));host.setVisibility(chat()&&connected()?View.VISIBLE:View.GONE);
+        surface.setBackground(panel(GLASS,18,EDGE));heading.setVisibility(chat()?View.VISIBLE:View.GONE);
+        footer.setVisibility(chat()?View.VISIBLE:View.GONE);composer.setVisibility(chat()?View.VISIBLE:View.GONE);
+        status.setText(!v.optString("status").isEmpty()?v.optString("status"):v.optString("phase"));
+        status.setVisibility(chat()&&status.length()>0?View.VISIBLE:View.GONE);
+        if(chat()){
+            model.setText((selected.isEmpty()?"Choose LLM":selected)+" ▾");
+            agent.setText(pretty(v.optString("effort"),"Agent")+" ▾");mode.setText(pretty(v.optString("mode"),"Manual")+" ▾");
+            rate.setText(v.optString("rate","— tok/s"));
+            if(change){message.setText(drafts.getOrDefault(draft+"/message",""));message.setSelection(message.length());}
+            edits.put("message",message);updateSend();
+        }
+        content.setPadding(dp(6),dp(6),dp(6),dp(6));
+        if(v.has("dashboard")){
+            content.setGravity(Gravity.TOP);
+            try{drawMonitor(v.getJSONObject("dashboard"));}catch(Exception e){Toast.makeText(this,"Could not draw Strata readings",Toast.LENGTH_SHORT).show();}
+            schedule();return;
+        }
+        JSONArray raw=v.optJSONArray("cards"),rows=new JSONArray();HashSet<String> used=new HashSet<>();
+        if(chat())used.add("message");
+        for(int i=0;i<raw.length();i++){
+            JSONObject row=raw.optJSONObject(i);if(row==null)continue;
+            if(chat()&&row.optString("input").equals("message"))continue;
+            JSONArray buttons=row.optJSONArray("actions");
+            if(chat()&&buttons!=null&&buttons.length()>0){
+                String op=buttons.optJSONObject(0).optJSONObject("action").optString("op");
+                if(op.equals("send")||op.equals("steer"))continue;
+            }
+            rows.put(row);
+        }
+        boolean welcome=chat()&&rows.length()==0&&!v.optBoolean("hasSession");
+        if(welcome){JSONObject card=action("welcome");try{card.put("welcome",true);card.put("chosen",selected);}catch(Exception ignored){} rows.put(card);}
+        content.setGravity(welcome?Gravity.CENTER_VERTICAL:Gravity.TOP);
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
             if(row.has("input"))used.add(row.optString("input"));
@@ -233,19 +369,56 @@ public final class Sphere extends Activity {
             if(x==old)continue;
             if(x.getParent()!=null)content.removeView(x);
             if(i<content.getChildCount()&&!(content.getChildAt(i) instanceof EditText))content.removeViewAt(i);
-            content.addView(x,i,gap(-1,-2,10));
+            content.addView(x,i,gap(-1,-2,chat()?4:8));
         }
         while(content.getChildCount()>rows.length())content.removeViewAt(content.getChildCount()-1);
         edits.keySet().retainAll(used);
-        if(page.equals("turn")&&(change||bottom||v.optBoolean("clear")))scroll.post(()->scroll.scrollTo(0,content.getHeight()));
+        if(chat()&&(change||bottom||v.optBoolean("clear")))scroll.post(()->scroll.scrollTo(0,content.getHeight()));
         else if(change)scroll.scrollTo(0,0);
         schedule();
     }
     @Override public void onBackPressed(){
-        if(page.equals("hosts"))super.onBackPressed();
-        else submit(dest(page.equals("turn")||page.equals("history")||page.equals("tasks")?"chats":
-            page.equals("expert")||page.equals("providers")?"models":page.equals("workspaces")?"settings":page.equals("settings")?"turn":"hosts"),false);
+        if(chat())super.onBackPressed();
+        else go(page.equals("tuning")?"hardware":page.equals("hardware")?"models":page.equals("network")?"app":page.equals("history")||page.equals("tasks")?"chats":page.equals("planInstall")?"catalog":page.equals("provider")?"providers":
+            page.equals("expert")||page.equals("providers")||page.equals("catalog")?"models":page.equals("workspaces")?"settings":"turn");
     }
+    TextView monitorLabel(String text,int size){return label(text,size,INK,false);}
+    private LinearLayout monitorCard(JSONObject model,JSONObject palette)throws Exception{
+        LinearLayout panel=layout(true);panel.setBackground(panel(GLASS,12,EDGE));panel.setPadding(dp(12),dp(12),dp(12),dp(12));
+        TextView title=monitorLabel(model.optString("title"),12);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);title.setLetterSpacing(.06f);panel.addView(title);
+        if(model.has("value")){TextView value=monitorLabel(model.optString("value"),23);value.setTypeface(Typeface.DEFAULT,Typeface.BOLD);value.setTextColor(MINT);value.setPadding(0,dp(6),0,0);panel.addView(value);}
+        JSONObject drawing=model.optJSONObject("visual");
+        if(model.optString("kind").equals("gauge")){
+            LinearLayout detail=layout(false);detail.setBaselineAligned(false);detail.setGravity(Gravity.TOP);
+            TextView note=monitorLabel(model.optString("caption"),12);note.setTextColor(DIM);note.setPadding(0,dp(6),dp(8),0);detail.addView(note,new LinearLayout.LayoutParams(0,-2,1));
+            if(drawing!=null){Diagram diagram=new Diagram(this,drawing,palette,event->go("monitor"));detail.addView(diagram,new LinearLayout.LayoutParams(dp(112),-2));}
+            panel.addView(detail,new LinearLayout.LayoutParams(-1,-2));
+            return panel;
+        }
+        if(drawing!=null){Diagram diagram=new Diagram(this,drawing,palette,event->go("monitor"));panel.addView(diagram,new LinearLayout.LayoutParams(-1,-2));}
+        JSONArray legend=model.optJSONArray("legend");if(legend!=null)for(int i=0;i<legend.length();i++){JSONObject item=legend.getJSONObject(i);TextView text=monitorLabel("● "+item.optString("label"),12);text.setTextColor(Color.parseColor(palette.optString(item.optString("color"),"#A2BCC5")));panel.addView(text);}
+        TextView note=monitorLabel(model.optString("caption"),12);note.setTextColor(DIM);note.setPadding(0,dp(6),0,0);panel.addView(note);
+        return panel;
+    }
+    void drawMonitor(JSONObject data)throws Exception{
+        int y=scroll.getScrollY();content.removeAllViews();
+        JSONObject palette=new JSONObject().put("accent",color(MINT)).put("ink",color(INK)).put("muted",color(DIM)).put("border",color(EDGE)).put("success","#0f97ff").put("warning",color(WARM));
+        content.addView(label(data.optString("subtitle"),13,DIM,false),gap(-1,-2,6));
+        content.addView(label("Recent host samples",12,DIM,false),gap(-1,-2,8));
+        LinearLayout ranges=layout(false);
+        for(int n:new int[]{5,10,25,50}){
+            Button b=plain(Integer.toString(n),()->{try{submit(action("window").put("window",n),false);}catch(Exception ignored){}});
+            boolean active=data.optInt("window")==n;b.setTextColor(active?ON:INK);b.setBackground(panel(active?MINT:GLASS,8,EDGE));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(2),dp(4),dp(2),dp(8));ranges.addView(b,lp);
+        }
+        content.addView(ranges);content.addView(monitorCard(data.getJSONObject("live"),palette));
+        for(String k:new String[]{"gauges","cards"}){
+            JSONArray entries=data.getJSONArray(k);
+            for(int i=0;i<entries.length();i++){content.addView(monitorCard(entries.getJSONObject(i),palette),gap(-1,-2,8));}
+        }
+        scroll.post(()->scroll.scrollTo(0,y));
+    }
+    String color(int c){return String.format(Locale.ROOT,"#%06x",c&0xffffff);}
     @Override protected void onResume(){super.onResume();visible=true;schedule();}
     @Override protected void onPause(){visible=false;clock.removeCallbacks(poll);super.onPause();}
     @Override protected void onDestroy(){closed=true;clock.removeCallbacks(poll);worker.shutdown();super.onDestroy();}

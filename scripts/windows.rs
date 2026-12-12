@@ -58,12 +58,31 @@ fn deposit(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 #[cfg(setup)]
+fn replace_preview(file: &Path, bytes: &[u8]) -> Result<()> {
+    if !file.exists() {
+        return deposit(file, bytes);
+    }
+    if fs::read(file)? == bytes {
+        return Ok(());
+    }
+    let staged = file.with_extension(format!("{}.tmp", std::process::id()));
+    deposit(&staged, bytes)?;
+    if let Err(e) = fs::rename(&staged, file) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("Close the previous Strata-Sphere console and try again. {e}").into());
+    }
+    Ok(())
+}
+#[cfg(setup)]
 fn install() -> Result<()> {
     let root = runtime()?;
     let start = PathBuf::from(env::var_os("APPDATA").ok_or("Start menu unavailable")?)
         .join(r"Microsoft\Windows\Start Menu\Programs");
     if desktop().is_err() {
-        println!("Installing Strata 0.2.29 for this Windows account...");
+        if UPSTREAM.is_empty() {
+            return Err("Run full Strata-Sphere Setup first to install the desktop.".into());
+        }
+        println!("Installing Strata for this Windows account...");
         let setup = root.join("Strata-0.2.29-windows-x64-setup.exe");
         deposit(&setup, UPSTREAM)?;
         let status = Command::new(&setup)
@@ -77,8 +96,10 @@ fn install() -> Result<()> {
     } else {
         println!("Keeping your installed copy of Strata.")
     }
-    deposit(&root.join("Strata-Sphere.exe"), BRIDGE)?;
-    deposit(&start.join("Strata-Sphere.exe"), LAUNCHER)?;
+    fs::create_dir_all(&start)?;
+    let entry = start.join("Strata-Sphere.exe");
+    replace_preview(&root.join("Strata-Sphere.exe"), BRIDGE)?;
+    replace_preview(&entry, LAUNCHER)?;
     println!("Installed. You can reopen Strata-Sphere from the Windows Start menu.");
     Ok(())
 }
