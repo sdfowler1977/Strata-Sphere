@@ -7,6 +7,7 @@ pub struct Body {
     left: usize,
     chunked: bool,
     first: bool,
+    limit: usize,
 }
 fn line(r: &mut impl BufRead) -> Result<String> {
     let mut out = String::new();
@@ -26,7 +27,7 @@ impl Body {
             let size = line(&mut self.reader)?;
             self.left = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16)
                 .map_err(|_| "Invalid chunk size")?;
-            if self.left > LIMIT {
+            if self.left > self.limit {
                 return Err("Strata chunk too large".into());
             }
         }
@@ -50,8 +51,8 @@ impl Body {
     fn all(&mut self) -> Result<Json> {
         let mut raw = Vec::new();
         while let Some(bytes) = self.next()? {
-            if raw.len() + bytes.len() > LIMIT {
-                return Err("Strata reply exceeds 8 MiB".into());
+            if raw.len() + bytes.len() > self.limit {
+                return Err("Strata reply exceeds the host response size limit".into());
             }
             raw.extend(bytes);
         }
@@ -62,6 +63,22 @@ impl Body {
     }
 }
 pub fn open(port: u16, method: &str, path: &str, data: &Json, stream: bool) -> Result<Body> {
+    open_revision(port, method, path, data, stream, None)
+}
+pub fn save_chat(port: u16, path: &str, data: &Json, rev: u64) -> Result<Json> {
+    open_revision(port, "PUT", path, data, false, Some(rev))?.all()
+}
+fn open_revision(
+    port: u16,
+    method: &str,
+    path: &str,
+    data: &Json,
+    stream: bool,
+    rev: Option<u64>,
+) -> Result<Body> {
+    let revision = rev
+        .map(|v| format!("X-Strata-Base-Rev: {v}\r\n"))
+        .unwrap_or_default();
     if !path.starts_with("/api/") || !path.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Invalid Strata route".into());
     }
@@ -69,8 +86,18 @@ pub fn open(port: u16, method: &str, path: &str, data: &Json, stream: bool) -> R
     let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| {
         format!("Companion online. Open the Strata desktop app and check its host port ({port}).")
     })?;
-    sock.set_read_timeout(Some(Duration::from_secs(if stream { 180 } else { 12 })))
-        .map_err(io)?;
+    sock.set_read_timeout(Some(Duration::from_secs(
+        if path == "/api/workspaces/pick" || path == "/api/native/models-folder/plan" {
+            300
+        } else if stream {
+            180
+        } else if path.contains("/tune/") {
+            45
+        } else {
+            12
+        },
+    )))
+    .map_err(io)?;
     sock.set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(io)?;
     let content = if method == "GET" {
@@ -78,7 +105,7 @@ pub fn open(port: u16, method: &str, path: &str, data: &Json, stream: bool) -> R
     } else {
         data.string()
     };
-    write!(sock,"{method} {path} HTTP/1.1\r\nHost: {addr}\r\nX-Strata-Client: strata-sphere\r\nAccept: application/json, application/x-ndjson\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{content}",content.len()).map_err(io)?;
+    write!(sock,"{method} {path} HTTP/1.1\r\nHost: {addr}\r\nX-Strata-Client: strata-sphere\r\n{revision}Accept: application/json, application/x-ndjson\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{content}",content.len()).map_err(io)?;
     let mut reader = BufReader::new(sock);
     let status = line(&mut reader)?
         .split_whitespace()
@@ -109,6 +136,11 @@ pub fn open(port: u16, method: &str, path: &str, data: &Json, stream: bool) -> R
         chunked,
         left: if chunked { 0 } else { left },
         first: true,
+        limit: if path.starts_with("/api/chats/") {
+            256 * 1024 * 1024
+        } else {
+            LIMIT
+        },
     };
     if !(200..300).contains(&status) {
         let err = body.all().unwrap_or(Null);

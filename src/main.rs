@@ -1,6 +1,8 @@
 include!("json.rs");
 #[cfg(any(target_os = "android", feature = "jni-test"))]
 mod android;
+#[cfg(any(test,target_os="android",feature="jni-test"))]
+mod updates;
 mod crypto;
 #[cfg(not(target_os = "android"))]
 mod desktop;

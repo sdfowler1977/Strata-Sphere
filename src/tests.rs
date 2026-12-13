@@ -85,7 +85,9 @@ fn drive(
 #[test]
 fn app_settings_routes_to_phone_verification_without_contacting_a_server() {
     let st = j(r#"{"peers":[{"name":"Main","uid":"pc"}],"page":"turn","selected":"pc"}"#);
-    let rendered = drive(st, r#"{"op":"nav","page":"app"}"#, Null, |_, _| panic!("local settings"));
+    let rendered = drive(st, r#"{"op":"nav","page":"app"}"#, Null, |_, _| {
+        panic!("local settings")
+    });
     assert!(rendered.string().contains("webSettings"));
     assert!(rendered.string().contains("Web & browser"));
 }
@@ -829,4 +831,298 @@ fn host_without_download_source_keeps_reported_controls() {
             && !s.contains("404")
     );
     h.join().unwrap()
+}
+
+#[test]
+fn tune_from_model_card_persists_plan_and_routes_to_stock_operations() {
+    let initial =
+        j(r#"{"page":"models","selected":"pc","peers":[{"uid":"pc","name":"Computer"}]}"#);
+    let cards = drive(initial, r#"{"op":"refresh"}"#, Null, |_, _| {
+        Ok(j(r#"{"models":[{"model":"a.b","ready":true}]}"#))
+    });
+    let button = list(g(&cards, "view"), "cards")
+        .iter()
+        .flat_map(|v| list(v, "actions"))
+        .find(|x| t(x, "label") == "Tune model")
+        .unwrap();
+    let mut state = g(&cards, "state").clone();
+    let mut start = Null;
+    for event in [
+        g(button, "action").string(),
+        r#"{"op":"tuneChoice","mode":"thorough"}"#.into(),
+        r#"{"op":"tuneChoice","use":"coding"}"#.into(),
+        r#"{"op":"tuneChoice","resourceProfile":"work"}"#.into(),
+    ] {
+        let out = drive(state, &event, Null, |_, q| {
+            assert_eq!(t(q, "op"), "autoTune");
+            Ok(j(r#"{"tune":{"active":{"id":"abcdef12","name":"Best"}}}"#))
+        });
+        state = g(&out, "state").clone();
+        start = list(g(&out, "view"), "cards")
+            .iter()
+            .flat_map(|v| list(v, "actions"))
+            .find(|x| t(x, "label") == "Start tuning")
+            .unwrap()
+            .get("action")
+            .unwrap()
+            .clone()
+    }
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        let body = serve(&api, "POST /api/native/operations", r#"{"id":"run"}"#);
+        assert_eq!(t(&body, "kind"), "autotune");
+        let args = g(&body, "args");
+        for (key, val) in [
+            ("mode", "thorough"),
+            ("use", "coding"),
+            ("resourceProfile", "work"),
+            ("model", "a.b"),
+            ("presetId", "abcdef12"),
+        ] {
+            assert_eq!(t(args, key), val)
+        }
+        serve(
+            &api,
+            "GET /api/native",
+            r#"{"jobs":[{"kind":"autotune","model":"a.b","id":"run","state":"running","progress":{"runsDone":4,"runsPlanned":10}}]}"#,
+        );
+    });
+    let host = host::Host::new(port);
+    let out = drive(state, &start.string(), Null, |_, q| host.handle(q));
+    h.join().unwrap();
+    assert!(out.string().contains("4 / 10 runs") && out.string().contains("Stop tuning"))
+}
+
+#[test]
+fn tuner_status_and_preset_are_scoped_to_model() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(&api, "GET /api/native", "{}");
+        serve(
+            &api,
+            "GET /api/native/tune/status?model=q&vision=no",
+            r#"{"active":{"name":"Fast","id":"12345678"},"state":"fresh"}"#,
+        );
+        serve(
+            &api,
+            "GET /api/native/tune/effective?model=q&vision=no",
+            r#"{"changed":[{"flag":"batch","now":"32"}]}"#,
+        );
+        let rename = serve(&api, "POST /api/native/tune/presets/12345678/rename", "{}");
+        assert_eq!(t(&rename, "name"), "Quiet");
+        let undo = serve(&api, "POST /api/native/tune/undo", "{}");
+        assert_eq!(t(&undo, "model"), "q")
+    });
+    let host = host::Host::new(port);
+    let data = host
+        .handle(&j(r#"{"op":"autoTune","model":"q","vision":"no"}"#))
+        .unwrap();
+    assert!(data.string().contains("batch") && data.string().contains("Fast"));
+    host.handle(&j(r#"{"op":"presetAction","model":"q","presetId":"12345678","action":"rename","name":"Quiet"}"#)).unwrap();
+    host.handle(&j(r#"{"op":"presetAction","model":"q","action":"undo"}"#))
+        .unwrap();
+    h.join().unwrap()
+}
+
+#[test]
+fn folders_use_stock_picker_preserve_cancellation_and_review_storage() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(&api, "POST /api/workspaces/pick", r#"{"cancelled":true}"#);
+        serve(&api, "POST /api/workspaces/pick", r#"{"path":"/Example"}"#);
+        serve(&api, "GET /api/workspaces", r#"{"workspaces":[]}"#);
+        let body = serve(
+            &api,
+            "POST /api/workspaces",
+            r#"{"id":"ws_1","name":"Example"}"#,
+        );
+        assert_eq!(t(&body, "path"), "/Example");
+        serve(
+            &api,
+            "POST /api/native/models-folder/plan",
+            r#"{"plan":{"folder":"/models","choices":{"keep":{"possible":true}}}}"#,
+        );
+    });
+    let host = host::Host::new(port);
+    let pick = j(r#"{"op":"pickFolder","purpose":"workspace"}"#);
+    assert!(yes(&host.handle(&pick).unwrap(), "cancelled"));
+    assert_eq!(t(&host.handle(&pick).unwrap(), "id"), "ws_1");
+    assert_eq!(
+        t(
+            &host
+                .handle(&j(r#"{"op":"pickFolder","purpose":"models"}"#))
+                .unwrap(),
+            "folder"
+        ),
+        "/models"
+    );
+    h.join().unwrap()
+}
+#[test]
+fn full_transcript_paging_and_remote_edits() {
+    let (api, port) = fixture();
+    let large = "🍏".repeat(35000);
+    let mut lines = (0..132)
+        .map(|i| obj(vec![("role", s("user")), ("content", s(&i.to_string()))]))
+        .collect::<Vec<_>>();
+    lines.push(obj(vec![("role", s("assistant")), ("content", s(&large))]));
+    let wrap = obj(vec![(
+        "session",
+        obj(vec![("id", s("test")), ("messages", Arr(lines))]),
+    )])
+    .string();
+    let h = thread::spawn(move || {
+        for _ in 0..3 {
+            serve(&api, "GET /api/chats/test", &wrap);
+        }
+        serve(
+            &api,
+            "GET /api/chats/test",
+            r#"{"session":{"id":"test","messages":[{"role":"user","content":"edited"}]}}"#,
+        );
+    });
+    let host = host::Host::new(port);
+    let mut q = j(r#"{"op":"history","sessionId":"test","sync":true}"#);
+    let mut joined = String::new();
+    let mut count = 0;
+    for page in 0..3 {
+        put(&mut q, "cursor", s(&page.to_string()));
+        let out = host.handle(&q).unwrap();
+        for row in list(&out, "lines") {
+            if t(row, "role") == "user" {
+                count += 1
+            } else {
+                joined.push_str(t(row, "text"))
+            }
+        }
+    }
+    assert_eq!(count, 132);
+    assert_eq!(joined, large);
+    assert_eq!(
+        t(&list(&host.handle(&q).unwrap(), "lines")[0], "text"),
+        "edited"
+    );
+    h.join().unwrap()
+}
+#[test]
+fn phone_response_updates_desktop_without_stripping_original_fields() {
+    let (api, port) = fixture();
+    let snapshot = r#"{"rev":9,"session":{"id":"older","title":"Research","workspace":"ws_3","pinned":true,"messages":[{"role":"user","content":"One","photos":[{"id":"file"}]}]}}"#;
+    let h = thread::spawn(move || {
+        serve(&api, "GET /api/chats/older", snapshot);
+        let body = serve(
+            &api,
+            "POST /api/chat/stream",
+            "{\"type\":\"delta\",\"text\":\"Three\"}\n{\"type\":\"done\"}\n",
+        );
+        assert_eq!(t(&list(&body, "history")[0], "content"), "One");
+        serve(&api, "GET /api/chats/older", snapshot);
+        let saved = serve(
+            &api,
+            "PUT /api/chats/older",
+            r#"{"rev":10,"conflict":false}"#,
+        );
+        assert!(yes(&saved, "pinned"));
+        assert_eq!(t(&saved, "workspace"), "ws_3");
+        assert_eq!(list(&saved, "messages").len(), 3);
+        assert_eq!(list(&list(&saved, "messages")[0], "photos").len(), 1);
+        assert_eq!(t(&list(&saved, "messages")[2], "content"), "Three");
+    });
+    let host = host::Host::new(port);
+    host.handle(&j(
+        r#"{"op":"send","sync":true,"sessionId":"older","message":"Two"}"#,
+    ))
+    .unwrap();
+    h.join().unwrap()
+}
+#[test]
+fn independent_android_updates_reject_foreign_releases_and_signers() {
+    let sha = "a".repeat(64);
+    let url =
+        "https://github.com/sdfowler1977/Strata-Sphere/releases/download/stable/Strata-Sphere.apk";
+    let feed = obj(vec![
+        ("tag_name", s("stable")),
+        ("draft", Bool(false)),
+        ("prerelease", Bool(false)),
+        (
+            "assets",
+            Arr(vec![obj(vec![
+                ("name", s("Strata-Sphere.apk")),
+                ("size", Num("123".into())),
+                ("browser_download_url", s(url)),
+                ("digest", s(&format!("sha256:{sha}"))),
+            ])]),
+        ),
+    ]);
+    assert_eq!(t(&updates::asset(&feed).unwrap(), "sha"), sha);
+    assert!(updates::asset(&j(&feed.string().replace("/Strata-Sphere/", "/RLLM/"))).is_err());
+    let mut v = obj(vec![
+        ("package", s("io.stratasphere.mobile")),
+        ("installedSigner", s(&sha)),
+        ("apkSigner", s(&sha)),
+        ("installed", Num("12".into())),
+        ("proposed", Num("13".into())),
+    ]);
+    assert!(yes(&updates::validate(&v).unwrap(), "newer"));
+    put(&mut v, "proposed", Num("12".into()));
+    assert!(!yes(&updates::validate(&v).unwrap(), "newer"));
+    put(&mut v, "apkSigner", s(&"b".repeat(64)));
+    assert!(updates::validate(&v).is_err());
+    put(&mut v, "apkSigner", s(&sha));
+    put(&mut v, "package", s("com.local.client.lab"));
+    assert!(updates::validate(&v).is_err());
+}
+
+#[test]
+fn divergent_desktop_edit_never_sends_a_replacement() {
+    let (api, port) = fixture();
+    let h = thread::spawn(move || {
+        serve(
+            &api,
+            "GET /api/chats/work",
+            r#"{"session":{"id":"work","messages":[{"role":"user","content":"initial"}]}}"#,
+        );
+        serve(
+            &api,
+            "POST /api/chat/stream",
+            "{\"type\":\"delta\",\"text\":\"result\"}\n{\"type\":\"done\"}\n",
+        );
+        for _ in 0..2 {
+            serve(
+                &api,
+                "GET /api/chats/work",
+                r#"{"session":{"id":"work","messages":[{"role":"user","content":"edited elsewhere"}]}}"#,
+            );
+        }
+    });
+    let host = host::Host::new(port);
+    host.handle(&j(
+        r#"{"op":"send","sync":true,"sessionId":"work","message":"followup"}"#,
+    ))
+    .unwrap();
+    for _ in 0..200 {
+        let v = host
+            .handle(&j(r#"{"op":"history","sessionId":"work","sync":true}"#))
+            .unwrap();
+        if !yes(&v, "live") {
+            assert!(t(&v, "syncError").contains("both changed"));
+            assert_eq!(t(list(&v, "lines").last().unwrap(), "text"), "result");
+            h.join().unwrap();
+            return;
+        }
+        thread::sleep(Duration::from_millis(5))
+    }
+    panic!("no reply")
+}
+
+#[test]
+fn cached_history_page_survives_refresh() {
+    let state = j(r#"{"page":"history","selected":"pc","peers":[{"uid":"pc","sessionId":"old"}]}"#);
+    let read = |_: &str, q: &Json| {
+        assert_eq!(t(q, "cursor"), "2");
+        assert!(yes(q, "sync"));
+        Ok(Null)
+    };
+    let a = drive(state, r#"{"op":"chatPage","cursor":"2"}"#, Null, read);
+    drive(g(&a, "state").clone(), r#"{"op":"refresh"}"#, Null, read);
 }

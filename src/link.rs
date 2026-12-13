@@ -119,6 +119,11 @@ pub fn request(code: &str, command: &Json) -> Result<Json> {
     )?;
     #[cfg(not(target_os = "android"))]
     let (mut sock, challenge) = handshake(_addr, &key, 6)?;
+    match t(command, "op") {
+        "pickFolder" => timed(&sock, 310)?,
+        "autoTune" | "startTune" | "presetAction" | "useModelsFolder" => timed(&sock, 110)?,
+        _ => timed(&sock, 30)?,
+    }
     let id = nonce()?;
     let req = obj(vec![
         ("query", command.clone()),

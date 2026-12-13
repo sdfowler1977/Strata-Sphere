@@ -4,11 +4,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 #[path = "history.rs"]
 mod history;
+#[path = "transcript.rs"]
+mod transcript;
+#[path = "tune.rs"]
+mod tune;
 type Sessions = Arc<Mutex<VecDeque<(String, Turn)>>>;
 #[derive(Clone)]
 pub struct Host {
     pub port: u16,
     sessions: Sessions,
+    sync: Arc<Mutex<()>>,
     history: Option<Arc<history::Store>>,
 }
 #[derive(Default)]
@@ -16,6 +21,9 @@ struct Turn {
     live: bool,
     interrupted: bool,
     save_error: bool,
+    dirty: bool,
+    workspace: String,
+    sync_error: String,
     replay: bool,
     title: String,
     lines: VecDeque<Json>,
@@ -45,13 +53,8 @@ fn rows(v: &Json, k: &str, fields: &[&str], count: usize) -> Json {
 }
 impl Turn {
     fn line(&mut self, role: &str, text: &str) {
-        if self.lines.len() >= 48 {
-            self.lines.pop_front();
-        }
-        self.lines.push_back(obj(vec![
-            ("role", s(role)),
-            ("text", s(&short(text, 8000))),
-        ]));
+        self.lines
+            .push_back(obj(vec![("role", s(role)), ("text", s(text))]));
     }
     fn frame(&mut self, f: &Json) -> bool {
         let ty = t(f, "type");
@@ -85,10 +88,6 @@ impl Turn {
                 if let Some(Obj(o)) = self.lines.back_mut() {
                     if let Some(Str(body)) = o.get_mut("text") {
                         body.push_str(t(f, "text"));
-                        if body.len() > 48000 {
-                            let n = body.ceil_char_boundary(body.len() - 40000);
-                            body.replace_range(..n, "…");
-                        }
                     }
                 }
             }
@@ -140,10 +139,7 @@ impl Turn {
             ("status", s(&self.status)),
             ("saveError", Bool(self.save_error)),
             ("requestId", s(&self.request)),
-            (
-                "lines",
-                Arr(self.lines.iter().rev().take(24).rev().cloned().collect()),
-            ),
+            ("lines", Arr(vec![])),
             ("tools", Arr(self.tools.values().map(|x| s(x)).collect())),
             (
                 "questions",
@@ -161,6 +157,7 @@ impl Host {
         Self {
             port,
             sessions: Default::default(),
+            sync: Default::default(),
             history: None,
         }
     }
@@ -234,7 +231,11 @@ impl Host {
         };
         if !attach {
             self.recover(&key)?;
+            if yes(q, "sync") && !t(q, "sessionId").is_empty() {
+                self.refresh_chat(&key)?;
+            }
         }
+        let sync = yes(q, "sync") && !attach;
         let mut body = if attach {
             select(q, &["requestId"])
         } else {
@@ -279,11 +280,17 @@ impl Host {
             if sessions.len() >= 32 {
                 let i = sessions
                     .iter()
-                    .position(|(_, x)| !x.live)
+                    .position(|(_, x)| !x.live && !x.dirty)
                     .ok_or("All live session slots in use")?;
                 sessions.remove(i);
             }
             if !attach {
+                if sync {
+                    turn.dirty = true;
+                    if !t(q, "workspaceId").is_empty() {
+                        turn.workspace = t(q, "workspaceId").into()
+                    }
+                }
                 let history = turn
                     .lines
                     .iter()
@@ -327,6 +334,11 @@ impl Host {
                 }
             });
             host.checkpoint(&chat);
+            if sync || attach && host.access(&chat, |v| v.dirty).unwrap_or(false) {
+                if let Err(e) = host.refresh_chat(&chat) {
+                    let _ = host.access(&chat, |v| v.sync_error = e);
+                }
+            }
         });
         if let Err(e) = worker {
             self.access(&key, |v| v.live = false)?;
@@ -787,9 +799,17 @@ impl Host {
                 let active = self.get("/api/chat/active")?;
                 let mut chats = list(&saved, "chats")
                     .iter()
-                    .take(300)
                     .map(|v| select(v, &["id", "title", "updatedAt"]))
                     .collect::<Vec<_>>();
+                if let Some(store) = &self.history {
+                    for key in store.recent()? {
+                        if !chats.iter().any(|v| t(v, "id") == key) {
+                            if let Ok(Some(turn)) = store.read(&key) {
+                                chats.push(obj(vec![("id", s(&key)), ("title", s(&turn.title))]))
+                            }
+                        }
+                    }
+                }
                 let sessions = self
                     .sessions
                     .lock()
@@ -809,60 +829,25 @@ impl Host {
             }
             "history" => {
                 let key = id(q, "sessionId")?;
-                self.recover(&key)?;
-                if let Ok(v) = self.access(&key, |turn| turn.view()) {
-                    return Ok(v);
-                }
-                let data = self.get(&format!("/api/chats/{key}"))?;
-                let session = g(&data, "session");
-                let mut lines: Vec<_> = list(session, "messages")
-                    .iter()
-                    .rev()
-                    .take(48)
-                    .map(|m| {
-                        let text = if t(m, "text").is_empty() {
-                            t(m, "content")
-                        } else {
-                            t(m, "text")
-                        };
-                        obj(vec![
-                            ("role", s(t(m, "role"))),
-                            ("text", s(&short(text, 2800))),
-                        ])
-                    })
-                    .collect();
-                lines.reverse();
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .map_err(|_| "Session store unavailable")?;
-                if !sessions.iter().any(|(k, _)| k == &key) {
-                    if sessions.len() >= 32 {
-                        if let Some(i) = sessions.iter().position(|(_, x)| !x.live) {
-                            sessions.remove(i);
-                        }
-                    }
-                    if sessions.len() < 32 {
-                        sessions.push_back((
-                            key,
-                            Turn {
-                                title: t(session, "title").into(),
-                                lines: lines.clone().into(),
-                                status: "Saved conversation".into(),
-                                ..Default::default()
-                            },
-                        ));
+                if !yes(q, "sync") {
+                    self.recover(&key)?;
+                    if let Ok(v) = self.access(&key, |turn| turn.page(q)) {
+                        return Ok(v);
                     }
                 }
-                Ok(obj(vec![("lines", Arr(lines))]))
+                self.synced(&key, q)
             }
             "turn" => {
                 let key = id(q, "sessionId")?;
                 self.recover(&key)?;
-                let mut v = match self.access(&key, |turn| turn.view()) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        self.handle(&obj(vec![("op", s("history")), ("sessionId", s(&key))]))?
+                let mut v = if yes(q, "sync") {
+                    self.synced(&key, q)?
+                } else {
+                    match self.access(&key, |turn| turn.page(q)) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            self.handle(&obj(vec![("op", s("history")), ("sessionId", s(&key))]))?
+                        }
                     }
                 };
                 let pending = match self.get(&format!("/api/agent/pending?chatId={key}")) {
@@ -964,9 +949,46 @@ impl Host {
                 }
                 Ok(Arr(out))
             }
+            "autoTune" | "startTune" | "presetAction" => self.tune(q),
+            "pickFolder" => {
+                let endpoint = if t(q, "purpose") == "models" {
+                    "/api/native/models-folder/plan"
+                } else {
+                    "/api/workspaces/pick"
+                };
+                let result = self.post(endpoint, select(q, &["path"]))?;
+                if yes(&result, "cancelled") {
+                    return Ok(result);
+                }
+                if let Ok(plan) = result.get("plan") {
+                    return Ok(select(
+                        plan,
+                        &["folder", "current", "running", "busy", "choices", "issue"],
+                    ));
+                }
+                let path = field(&result, "path")?;
+                let spaces = self.get("/api/workspaces")?;
+                if let Some(ws) = list(&spaces, "workspaces")
+                    .iter()
+                    .find(|w| t(w, "path") == path)
+                {
+                    return Ok(select(ws, &["id", "name", "path"]));
+                }
+                self.post("/api/workspaces", obj(vec![("path", s(path))]))
+            }
+            "useModelsFolder" => {
+                if !matches!(t(q, "choice"), "move" | "keep" | "empty") {
+                    return Err("Choose how to use the model folder".into());
+                }
+                self.post(
+                    "/api/native/models-folder/start",
+                    select(q, &["choice", "path", "stopRunning"]),
+                )?;
+                Ok(Null)
+            }
             "workspaces" => {
                 let v = self.get("/api/workspaces")?;
-                Ok(rows(&v, "workspaces", &["name", "id"], 256))
+                Ok(rows(&v, "workspaces", &["name", "id", "path"], 256))
             }
             "runTask" | "stopTask" => {
                 let action = if op == "runTask" { "run" } else { "stop" };

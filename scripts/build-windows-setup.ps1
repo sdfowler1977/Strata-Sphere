@@ -5,7 +5,7 @@ $PSNativeCommandUseErrorActionPreference=$true
 $root=Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    if((Get-FileHash -LiteralPath $StrataInstaller).Hash -ne 'ee51b93df5ef0d445b1226ab2429ac0eabbe085385381bc356b684cd36c72d29'){throw 'Strata 0.2.29 Windows x64 checksum mismatch'}
+    if((Get-FileHash -LiteralPath $StrataInstaller).Hash -ne 'bf911967014923bd589d0d4e641b8b3f2635845e7abb62a42c855f78a0495c69'){throw 'Strata 0.2.30 Windows x64 checksum mismatch'}
     $upstream=(Resolve-Path -LiteralPath $StrataInstaller).Path
     foreach($arch in 'x64','arm64'){
         $target=if($arch -eq 'arm64'){'aarch64'}else{'x86_64'}

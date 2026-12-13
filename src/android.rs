@@ -30,7 +30,15 @@ pub unsafe extern "system" fn Java_io_stratasphere_mobile_Sphere_render(
     let Ok(value) = parse(&String::from_utf8_lossy(&data)) else {
         return null;
     };
-    let output = screen::drive(&value, link::request).string();
+    let output = if let Ok(feed) = value.get("sphereRelease") {
+        updates::asset(feed)
+    } else if let Ok(v) = value.get("validateSphere") {
+        updates::validate(v)
+    } else {
+        Ok(screen::drive(&value, link::request))
+    }
+    .unwrap_or_else(|e| obj(vec![("error", s(&e))]))
+    .string();
     let array = create(env, output.len() as i32);
     if !array.is_null() {
         set(env, array, 0, output.len() as i32, output.as_ptr())

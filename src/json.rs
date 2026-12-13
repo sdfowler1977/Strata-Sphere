@@ -349,8 +349,8 @@ impl<'a> Parser<'a> {
     }
 }
 fn parse(text: &str) -> Result<Json> {
-    if text.len() > 8 * 1024 * 1024 {
-        return Err("JSON exceeds 8 MiB".into());
+    if text.len() > 256 * 1024 * 1024 {
+        return Err("JSON exceeds 256 MiB".into());
     }
     let mut p = Parser {
         b: text.as_bytes(),

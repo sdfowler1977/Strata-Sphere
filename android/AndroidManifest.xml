@@ -1,7 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.stratasphere.mobile" android:versionCode="11" android:versionName="Strata-Sphere">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.stratasphere.mobile" android:versionCode="12" android:versionName="Strata-Sphere">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="Strata-Sphere" android:icon="@drawable/sphere" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar">
+        <provider android:name="io.stratasphere.mobile.Updates" android:authorities="io.stratasphere.mobile.update" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".Sphere" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

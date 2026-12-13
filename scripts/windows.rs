@@ -83,7 +83,7 @@ fn install() -> Result<()> {
             return Err("Install Strata Desktop for this Windows account first, or run the full Strata-Sphere setup.".into());
         }
         println!("Installing Strata for this Windows account...");
-        let setup = root.join("Strata-0.2.29-windows-x64-setup.exe");
+        let setup = root.join("Strata-0.2.30-windows-x64-setup.exe");
         deposit(&setup, UPSTREAM)?;
         let status = Command::new(&setup)
             .arg("/S")

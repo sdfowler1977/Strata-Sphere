@@ -11,7 +11,7 @@ pub(super) fn phone(key: &str) -> bool {
         .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 impl Store {
-    fn read(&self, key: &str) -> Result<Option<Turn>> {
+    pub(super) fn read(&self, key: &str) -> Result<Option<Turn>> {
         if !phone(key) {
             return Ok(None);
         }
@@ -37,6 +37,8 @@ impl Store {
                 t(&v, "status").into()
             },
             interrupted,
+            dirty: yes(&v, "dirty"),
+            workspace: t(&v, "workspace").into(),
             ..Default::default()
         }))
     }
@@ -57,7 +59,7 @@ impl Store {
         drop(file);
         fs::rename(tmp, path).map_err(io)
     }
-    fn recent(&self) -> Result<Vec<String>> {
+    pub(super) fn recent(&self) -> Result<Vec<String>> {
         let mut files = vec![];
         for item in fs::read_dir(&self.dir).map_err(io)? {
             let file = item.map_err(io)?;
@@ -107,6 +109,8 @@ impl Host {
                 ("title", s(&turn.title)),
                 ("status", s(&turn.status)),
                 ("live", Bool(turn.live || turn.interrupted)),
+                ("dirty", Bool(turn.dirty)),
+                ("workspace", s(&turn.workspace)),
                 ("requestId", s(&turn.request)),
                 ("lines", Arr(turn.lines.iter().cloned().collect())),
             ])
@@ -130,7 +134,7 @@ impl Host {
                     if rows.len() >= 32 {
                         let i = rows
                             .iter()
-                            .position(|(_, t)| !t.live)
+                            .position(|(_, t)| !t.live && !t.dirty)
                             .ok_or("All sessions busy")?;
                         rows.remove(i);
                     }

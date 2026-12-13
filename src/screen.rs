@@ -1,4 +1,6 @@
 use super::*;
+#[path = "tune_screen.rs"]
+mod tune_screen;
 use std::time::Instant;
 fn op(name: &str) -> Json {
     obj(vec![("op", s(name))])
@@ -190,6 +192,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                     ("Download models", nav("catalog")),
                     ("GPUs & loading", nav("hardware")),
                     ("Configuration", nav("hostSettings")),
+                    ("Models folder", nav("modelFolder")),
                 ],
             ));
             a(card(
@@ -297,6 +300,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                     &state,
                     vec![
                         ("Use in chat", pick),
+                        ("Tune model", arg("autoTune", "model", t(v, "model"))),
                         ("Set default", arg("default", "id", id)),
                         ("Unload", arg("unload", "id", id)),
                     ],
@@ -323,10 +327,11 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                     &info,
                     if yes(v, "ready") {
                         vec![
+                            ("Tune model", arg("autoTune", "model", model)),
                             ("GPUs & loading", arg("tuning", "model", model)),
                             ("Load / switch", load),
                             ("Load alongside", add),
-                            ("Settings", arg("expert", "model", model)),
+                            ("Expert settings", arg("expert", "model", model)),
                         ]
                     } else {
                         vec![]
@@ -361,7 +366,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
             a(card(
                 "Phone & API chat",
                 "Manage website verification for searches on this phone. Remote tasks use the computer's browser settings.",
-                vec![("Web & browser", op("webSettings"))],
+                vec![("Web & browser", op("webSettings")),("Updates",op("updates"))],
             ));
             "App settings"
         }
@@ -663,6 +668,75 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
             a(card("", "", vec![("Back to catalog", nav("catalog"))]));
             "Download plan"
         }
+        "autoTune" => {
+            for c in tune_screen::render(&peer, data, &mut seconds) {
+                a(c)
+            }
+            "Tune model"
+        }
+        "modelFolder" => {
+            a(card("Models folder","Open the folder picker on the selected computer or type a path below. You can review the plan before changing storage.",vec![("Choose on computer",arg("pickFolder","purpose","models"))]));
+            a(input("Absolute path on computer", "folderPath"));
+            a(card(
+                "",
+                "",
+                vec![("Review path", arg("pickFolder", "purpose", "modelsPath"))],
+            ));
+            let plan = g(&peer, "folderPlan");
+            if plan != &Null {
+                a(card(
+                    t(plan, "folder"),
+                    &format!(
+                        "Current folder · {}\n{}",
+                        t(plan, "current"),
+                        t(g(plan, "issue"), "message")
+                    ),
+                    vec![],
+                ));
+                for (key, label, detail) in [
+                    (
+                        "move",
+                        "Move models",
+                        "Copy models into the selected folder.",
+                    ),
+                    (
+                        "keep",
+                        "Use existing",
+                        "Keep models in the selected folder.",
+                    ),
+                    (
+                        "empty",
+                        "Start empty",
+                        "Set aside old configurations. Model files stay in place.",
+                    ),
+                ] {
+                    let opt = g(g(plan, "choices"), key);
+                    if yes(opt, "possible") {
+                        let stop = show(g(plan, "running")).parse::<u64>().unwrap_or(0) > 0;
+                        a(card(
+                            label,
+                            detail,
+                            vec![(
+                                if stop {
+                                    "Stop models and apply"
+                                } else {
+                                    "Apply"
+                                },
+                                obj(vec![
+                                    ("op", s("useModelsFolder")),
+                                    ("path", g(plan, "folder").clone()),
+                                    ("choice", s(key)),
+                                    ("stopRunning", Bool(stop)),
+                                ]),
+                            )],
+                        ));
+                    } else if opt != &Null {
+                        a(card(label, t(opt, "reason"), vec![]))
+                    }
+                }
+            }
+            "Models folder"
+        }
         "expert" => {
             let model = t(&peer, "editing");
             a(card(
@@ -726,12 +800,24 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
             a(card(
                 "Project folder",
                 "New turns use this workspace unless Strata already assigned the chat a folder.",
-                vec![("Host default", op("workspace"))],
+                vec![
+                    ("Host default", op("workspace")),
+                    (
+                        "Choose on computer",
+                        arg("pickFolder", "purpose", "workspace"),
+                    ),
+                ],
+            ));
+            a(input("Absolute folder path on computer", "folderPath"));
+            a(card(
+                "Add a workspace",
+                "Use the desktop dialog above or enter a path on the selected computer.",
+                vec![("Use path", arg("pickFolder", "purpose", "workspacePath"))],
             ));
             for w in data.array().map(Vec::as_slice).unwrap_or(&[]) {
                 let mut action = arg("workspace", "workspaceId", t(w, "id"));
                 put(&mut action, "workspaceName", g(w, "name").clone());
-                a(card(t(w, "name"), "", vec![("Select", action)]))
+                a(card(t(w, "name"), t(w, "path"), vec![("Select", action)]))
             }
             "Workspaces"
         }
@@ -873,6 +959,28 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                     ))
                 }
             }
+            if !t(data, "syncError").is_empty() {
+                a(card(
+                    "Transcript sync",
+                    t(data, "syncError"),
+                    vec![("Retry", op("refresh"))],
+                ))
+            }
+            let page = t(data, "pageIndex").parse::<usize>().unwrap_or(0);
+            let last = t(data, "lastPage").parse::<usize>().unwrap_or(0);
+            if page > 0 {
+                a(card(
+                    &format!("Page {} of {}", page + 1, last + 1),
+                    "",
+                    vec![
+                        (
+                            "Older messages",
+                            arg("chatPage", "cursor", &(page - 1).to_string()),
+                        ),
+                        ("First", arg("chatPage", "cursor", "0")),
+                    ],
+                ))
+            }
             for entry in list(data, "lines") {
                 let mut m = card(
                     match t(entry, "role") {
@@ -885,6 +993,19 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                 );
                 put(&mut m, "messageRole", s(t(entry, "role")));
                 a(m)
+            }
+            if page < last {
+                a(card(
+                    "",
+                    "",
+                    vec![
+                        (
+                            "Newer messages",
+                            arg("chatPage", "cursor", &(page + 1).to_string()),
+                        ),
+                        ("Latest", op("chatPage")),
+                    ],
+                ))
             }
             if history {
                 a(card(
@@ -1042,7 +1163,7 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                 "{}:{page}:{}:{}",
                 t(&peer, "uid"),
                 t(&peer, "sessionId"),
-                if matches!(page, "expert" | "tuning") {
+                if matches!(page, "expert" | "tuning" | "autoTune") {
                     t(&peer, "editing")
                 } else {
                     ""
@@ -1070,6 +1191,13 @@ fn step(
     let mut msg = String::new();
     let kind = t(event, "op");
     put(st, "forget", Null);
+    if kind == "chatPage" {
+        put(st, "cursor", g(event, "cursor").clone());
+        return Ok(msg);
+    }
+    if !matches!(kind, "refresh" | "window") {
+        put(st, "cursor", Null);
+    }
     match kind {
         "init" => {
             put(st, "page", s("turn"));
@@ -1191,6 +1319,44 @@ fn step(
             put(&mut peer, "thinking", Null);
             put(st, "page", s("turn"));
         }
+        "autoTune" => {
+            let same = t(g(&peer, "tunePlan"), "model") == t(event, "model");
+            let mut options =
+                if t(&peer, "editing") == t(event, "model") && t(st, "page") == "tuning" {
+                    select(g(&peer, "loadPlan"), &["resourceProfile", "vision"])
+                } else if same {
+                    g(&peer, "tunePlan").clone()
+                } else {
+                    obj(vec![])
+                };
+            put(&mut options, "model", g(event, "model").clone());
+            put(
+                &mut peer,
+                "tunePlan",
+                if options == Null {
+                    obj(vec![])
+                } else {
+                    options
+                },
+            );
+            put(&mut peer, "editing", s(field(event, "model")?));
+            put(st, "page", s("autoTune"))
+        }
+        "tuneChoice" => {
+            let mut plan = tune_screen::choices(&peer);
+            for key in [
+                "use",
+                "mode",
+                "resourceProfile",
+                "vision",
+                "allowSmallDifferences",
+            ] {
+                if let Ok(v) = event.get(key) {
+                    put(&mut plan, key, v.clone())
+                }
+            }
+            put(&mut peer, "tunePlan", plan)
+        }
         "tuning" => {
             put(&mut peer, "editing", g(event, "model").clone());
             put(&mut peer, "loadPlan", obj(vec![]));
@@ -1227,6 +1393,40 @@ fn step(
         ),
         _ => {
             let mut q = event.clone();
+            if matches!(kind, "startTune" | "presetAction") {
+                let plan = tune_screen::choices(&peer);
+                for key in [
+                    "model",
+                    "mode",
+                    "use",
+                    "resourceProfile",
+                    "vision",
+                    "allowSmallDifferences",
+                    "visionUnavailable",
+                ] {
+                    if let Ok(v) = plan.get(key) {
+                        put(&mut q, key, v.clone())
+                    }
+                }
+                if t(event, "action") == "rename" {
+                    put(
+                        &mut q,
+                        "name",
+                        s(form(inputs, &format!("preset_{}", t(event, "presetId")))?),
+                    )
+                }
+            }
+            if kind == "pickFolder" && t(event, "purpose").ends_with("Path") {
+                put(&mut q, "path", s(form(inputs, "folderPath")?));
+                put(
+                    &mut q,
+                    "purpose",
+                    s(t(event, "purpose").trim_end_matches("Path")),
+                )
+            }
+            if kind == "send" {
+                put(&mut q, "sync", Bool(true))
+            }
             if kind == "attach" {
                 q = select(event, &["op", "sessionId", "requestId"])
             }
@@ -1376,6 +1576,27 @@ fn step(
                 }
                 .into()
             }
+            if kind == "startTune" {
+                put(&mut peer, "tuneJob", g(&reply, "id").clone());
+                msg = "Tuning requested on the selected computer.".into()
+            }
+            if kind == "pickFolder" {
+                if yes(&reply, "cancelled") {
+                    msg = "Folder selection cancelled.".into()
+                } else if t(&q, "purpose") == "models" {
+                    put(&mut peer, "folderPlan", reply.clone());
+                    msg.clear()
+                } else {
+                    put(&mut peer, "workspaceId", s(field(&reply, "id")?));
+                    put(&mut peer, "workspaceName", s(t(&reply, "name")));
+                    put(st, "page", s("settings"));
+                    msg = "Workspace selected.".into()
+                }
+            }
+            if kind == "useModelsFolder" {
+                put(&mut peer, "folderPlan", Null);
+                put(st, "page", s("models"))
+            }
             if kind == "saveProvider" {
                 put(&mut peer, "foundModels", Null);
                 put(st, "page", s("providers"));
@@ -1432,7 +1653,15 @@ fn server_summary(v: &Json) -> String {
 pub fn drive(v: &Json, mut call: impl FnMut(&str, &Json) -> Result<Json>) -> Json {
     let mut st = select(
         g(v, "state"),
-        &["peers", "page", "selected", "forget", "window", "suggested"],
+        &[
+            "peers",
+            "page",
+            "selected",
+            "forget",
+            "window",
+            "suggested",
+            "cursor",
+        ],
     );
     let action = g(v, "action");
     let result = step(&mut st, action, g(v, "inputs"), &mut call);
@@ -1453,7 +1682,7 @@ pub fn drive(v: &Json, mut call: impl FnMut(&str, &Json) -> Result<Json>) -> Jso
         Err(e) => (e, String::new()),
     };
     let peer = selected(&st);
-    if peer == Null && t(&st, "page") != "turn" {
+    if peer == Null && !matches!(t(&st, "page"), "turn" | "app") {
         put(&mut st, "page", s("hosts"))
     }
     let page = t(&st, "page");
@@ -1461,10 +1690,14 @@ pub fn drive(v: &Json, mut call: impl FnMut(&str, &Json) -> Result<Json>) -> Jso
     let start = Instant::now();
     if !matches!(
         page,
-        "hosts" | "settings" | "agent" | "modes" | "app" | "provider"
+        "hosts" | "settings" | "agent" | "modes" | "app" | "provider" | "modelFolder"
     ) && !(page == "turn" && t(&peer, "sessionId").is_empty())
     {
         let mut q = op(page);
+        if page == "autoTune" {
+            q = tune_screen::choices(&peer);
+            put(&mut q, "op", s("autoTune"))
+        }
         if page == "planInstall" {
             q = g(&peer, "plan").clone();
         }
@@ -1472,6 +1705,8 @@ pub fn drive(v: &Json, mut call: impl FnMut(&str, &Json) -> Result<Json>) -> Jso
             put(&mut q, "model", g(&peer, "editing").clone())
         }
         if page == "turn" || page == "history" {
+            put(&mut q, "sync", Bool(true));
+            put(&mut q, "cursor", g(&st, "cursor").clone());
             put(&mut q, "sessionId", g(&peer, "sessionId").clone())
         }
         match call(t(&peer, "code"), &q) {
@@ -1597,7 +1832,7 @@ fn tuning(peer: &Json, data: &Json, editing: bool) -> Vec<Json> {
     };
     let values = g(data, "values");
     if editing {
-        out.push(card(id,"Changes below take effect when you load this model. Expert settings are saved on the host.",vec![("Expert settings",arg("expert","model",id)),("Reset choices",arg("tuning","model",id))]));
+        out.push(card(id,"Changes below take effect when you load this model. Expert settings are saved on the host.",vec![("Tune model",arg("autoTune","model",id)),("Expert settings",arg("expert","model",id)),("Reset choices",arg("tuning","model",id))]));
     } else {
         out.push(card(
             t(peer, "name"),
@@ -1696,6 +1931,7 @@ fn tuning(peer: &Json, data: &Json, editing: bool) -> Vec<Json> {
                 mid,
                 vec![
                     ("Configure load", arg("tuning", "model", mid)),
+                    ("Tune model", arg("autoTune", "model", mid)),
                     ("Expert settings", arg("expert", "model", mid)),
                 ],
             ));

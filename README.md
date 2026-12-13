@@ -20,7 +20,7 @@ In Phone & API chat, automatic handling is on by default. Searches try an availa
 
 ## Install the APK
 
-Download **Strata-Sphere.apk** from the project's release. This signed package contains 64-bit ARM and x86 Android libraries. Its declared minimum is Android 8. Gemini Nano has narrower device support. Verify the package hash before opening the APK and follow Android’s prompts. Keep Android security scanning on. If you allow your file manager to install apps, you can turn that setting back off afterward. For updates, install a newer APK from the same signer over the existing app.
+Download **Strata-Sphere.apk** from the project's release. This signed package contains 64-bit ARM and x86 Android libraries. Its declared minimum is Android 8. Gemini Nano has narrower device support. Verify the package hash before opening the APK and follow Android’s prompts. Keep Android security scanning on. If you allow your file manager to install apps, you can turn that setting back off afterward. For future updates, open **☰ → Updates**.
 
 ## Set up Gemini Nano
 
@@ -92,14 +92,34 @@ The companion stores keys in `%LOCALAPPDATA%\.strata-sphere` on Windows or `~/.s
 
 ## Current scope
 
-Desktop controls include selecting workspaces, following and steering live turns, answering questions, handling approvals, listing and running saved schedules, MCP connections, model jobs and settings reported by Strata. The app does not yet mirror every desktop feature. Native folder pickers, advanced engine tuning and complete desktop transcript synchronization remain incomplete. The phone runtime’s RLLM self-updater is disconnected because the APK has a separate signing identity. Update this build manually.
+Desktop controls include selecting workspaces, following and steering live turns, answering questions, handling approvals, listing and running saved schedules, MCP connections, model jobs and settings reported by Strata.
+
+## Tune a model
+
+Install the updated companion on the Strata computer and the matching APK on Android. Open **☰ → Strata models → Tune model** on a prepared quant. This uses the desktop's native tuner. A standalone inference endpoint provides chat only.
+
+- Pick the resource profile and vision setting for the load you intend to use. Choose **Quick** or **Thorough**, then **Chat** or **Coding**. Small answer differences are optional.
+- **Start tuning** runs a benchmark on the computer. Strata unloads running models during a benchmark. Finish active requests first. The phone shows progress, measurements, results and a stop button.
+- Reopen **Tune model** for the same quant to recheck, switch, rename, turn off or undo saved presets. Reload the model to use the result. **Expert settings** edits individual settings. **GPUs & loading** configures card placement and layer splits.
+
+## Folders and conversations
+
+**Workspace → Choose on computer** opens Strata’s native folder picker on the desktop. If you are away from the computer, enter an absolute path on that host instead. **Strata models → Models folder** shows the storage plan before you select an action. Starting empty sets aside existing model configurations. Changing storage can stop running models.
+
+**History** fetches saved desktop messages. Use **Older messages** and **Newer messages** for long conversations. When you send through the paired companion, completed phone turns are saved to Strata’s chat store. The companion checks for conflicting edits and reports sync problems. Original desktop message metadata is preserved when appending. The phone displays the message text and live activity. Rich desktop artifacts and tool cards may render differently. Previously truncated messages can only be recovered if the desktop still has them.
+
+## Independent Android updates
+
+Install this signed APK once over your earlier copy. Open **☰ → Updates** to turn automatic updates on or choose **Check now**. Automatic checks are off by default. When enabled, the app checks on launch, downloads a newer APK in the background and opens Android's installer on the next launch. Follow Android's installation prompt if requested.
+
+The update source is this project's public GitHub release. Strata-Sphere checks the asset digest, Android package, signing identity and build code. RLLM, the desktop companion, Strata Desktop and the inference engine have separate releases. Changing any of those does not update this APK.
 
 ## Building
 
-The controller uses Rust and Android platform bindings. The phone integration uses the RLLM Android core, original widgets, assets and AI Core libraries. There is no WebView. For this build the matching RLLM source revision was `0b1bb9b09c3ac268ce86826b558bdf85f5713593`.
+The controller uses Rust and Android platform bindings. The phone integration uses the RLLM Android core, original widgets, assets and AI Core libraries. There is no WebView. For this build the matching RLLM source revision was `f63025d4a5fb2213d2f673e23abeb67208473c8e`.
 
 - Run `cargo test --offline` and `cargo build --release --offline`.
 - On Windows ARM64, use PowerShell 7.4+, Visual Studio and the Windows MSVC and Linux musl targets for both architectures. Run `./scripts/build-desktop.ps1` and `./scripts/test-jni.ps1`.
-- For full Windows setup, run `./scripts/build-windows-setup.ps1 -StrataInstaller <path>` with the pinned [upstream Windows x64 installer](https://github.com/Niko1221/Strata/releases/tag/v0.2.29). The script checks the upstream checksum and verifies extracted payloads for both x64 and ARM64. It builds a companion-only installer and a full setup for each. The full ARM64 setup bundles the x64 desktop for Windows on Arm with x64 emulation.
-- For Android use JDK 17, API 35, NDK r28c, platform build tools and the ARM64 and x86-64 Android Rust targets. Run `./scripts/build-android.ps1 -Source <RLLM-root> -Stage <matching-RLLM-Android-build>`. The staging directory must supply the AI Core manifest, libraries, resource archives, packaged assets and both compiled libclient.so files. Preserve the independent signing key in `%LOCALAPPDATA%\Strata-Sphere-Signing` for upgrades. The password file uses Windows current-user DPAPI.
+- For full Windows setup, run `./scripts/build-windows-setup.ps1 -StrataInstaller <path>` with the pinned [upstream Windows x64 installer](https://github.com/Niko1221/Strata/releases/tag/v0.2.30). The script checks the upstream checksum and verifies extracted payloads for both x64 and ARM64. It builds a companion-only installer and a full setup for each. The full ARM64 setup bundles the x64 desktop for Windows on Arm with x64 emulation.
+- For Android use JDK 17, API 35, NDK r28c, platform build tools and the ARM64 and x86-64 Android Rust targets. Run `./scripts/build-android.ps1 -Source <RLLM-root> -Stage <matching-RLLM-Android-build>`. The staging directory must supply the AI Core manifest, libraries, resource archives, packaged assets and both compiled libclient.so files. The script checks the pinned source revision and both library digests. Update these pins explicitly when reviewing a shared-core change. Preserve the independent signing key in `%LOCALAPPDATA%\Strata-Sphere-Signing` for upgrades. The password file uses Windows current-user DPAPI.
 - Build outputs go to `dist`. The app name stays Strata-Sphere. Android uses an internal build code for upgrades.

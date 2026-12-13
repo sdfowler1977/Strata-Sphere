@@ -20,7 +20,7 @@ import org.json.*;
 
 public final class Sphere extends Activity {
     static { System.loadLibrary("sphere"); }
-    private static native byte[] render(byte[] data);
+    static native byte[] render(byte[] data);
     boolean dark;
     int BG,PANEL,EDGE,MINT,INK,DIM,WARM,GLASS,ON;
     LinearLayout surface,footer,composer;
@@ -85,6 +85,7 @@ public final class Sphere extends Activity {
         b.setPadding(dp(15),dp(9),dp(15),dp(9));b.setMinHeight(dp(46));
         b.setBackground(panel(PANEL,10,EDGE));b.setTextColor(MINT);
         b.setOnClickListener(v->{
+            if("updates".equals(event.optString("op"))){Updates.settings(this);return;}
             if("webSettings".equals(event.optString("op"))){go("localWeb");return;}
             if("sharedProfile".equals(event.optString("op"))){
                 Intent local=new Intent();local.setClassName(this,"com.local.client.Activity");
@@ -115,13 +116,14 @@ public final class Sphere extends Activity {
         button.setOnClickListener(v->action.run());return button;
     }
     void go(String where){
+        if(where.equals("updates")){Updates.settings(this);return;}
         if(where.equals("phone")||where.equals("localWeb")||where.equals("localModels")||where.equals("localNew")){
             Intent local=new Intent();local.setClassName(this,"com.local.client.Activity");
             local.putExtra("sphere.page",where.equals("localWeb")?"web":where.equals("localModels")?"models":where.equals("localNew")?"new":"chat");
             startActivity(local);return;
         }
         if(where.startsWith("!")){submit(action(where.substring(1)),false);return;}
-        submit(dest(connected()||where.equals("turn")?where:"hosts"),false);
+        submit(dest(connected()||where.equals("turn")||where.equals("app")?where:"hosts"),false);
     }
     void menu(String name,String... pairs){
         android.app.AlertDialog.Builder d=new android.app.AlertDialog.Builder(this,dark?android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK:android.app.AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);
@@ -134,7 +136,7 @@ public final class Sphere extends Activity {
         dialog.show();
     }
     void navigation(){
-        menu("Strata-Sphere","Chat","turn","History","chats","Workspace","workspaces","Remote","hosts","App settings","app","Web & browser","localWeb","Agent settings","agent","Strata models","models","GPUs & loading","hardware","Analytics","monitor","Phone & API chat","phone");
+        menu("Strata-Sphere","Chat","turn","History","chats","Workspace","workspaces","Remote","hosts","App settings","app","Updates","updates","Web & browser","localWeb","Agent settings","agent","Strata models","models","GPUs & loading","hardware","Analytics","monitor","Phone & API chat","phone");
     }
     void chooseModel(){
         menu("Choose LLM","Strata models","models","Download models","catalog","Model sharing","network","Strata APIs","providers","Add API to Strata","provider","AI Core & phone models","localModels","Add API on this phone","localNew");
@@ -148,7 +150,7 @@ public final class Sphere extends Activity {
         footer.addView(b,new LinearLayout.LayoutParams(0,-1,1));return b;
     }
     @Override public void onCreate(Bundle bundle){
-        super.onCreate(bundle);theme();
+        super.onCreate(bundle);theme();if(bundle==null)getWindow().getDecorView().postDelayed(()->Updates.open(this),1000);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         FrameLayout scene=new FrameLayout(this);scene.setBackgroundColor(BG);
         ImageView wallpaper=new ImageView(this);wallpaper.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -228,6 +230,7 @@ public final class Sphere extends Activity {
     void submit(JSONObject event,boolean auto){
         if(!ready||closed)return;
         if(running){if(!auto&&automatic)waiting=event;else if(!auto)Toast.makeText(this,"Waiting for the computer…",Toast.LENGTH_SHORT).show();return;}automatic=auto;
+        if("pickFolder".equals(event.optString("op"))&&!event.optString("purpose").endsWith("Path"))Toast.makeText(this,"Choose a folder on the Strata computer.",Toast.LENGTH_LONG).show();
         clock.removeCallbacks(poll);running=true;if(!auto)busy.setVisibility(View.VISIBLE);
         JSONObject fields=new JSONObject();
         for(Map.Entry<String,EditText> e:edits.entrySet()){
@@ -381,7 +384,7 @@ public final class Sphere extends Activity {
     @Override public void onBackPressed(){
         if(chat())super.onBackPressed();
         else go(page.equals("tuning")?"hardware":page.equals("hardware")?"models":page.equals("network")?"app":page.equals("history")||page.equals("tasks")?"chats":page.equals("planInstall")?"catalog":page.equals("provider")?"providers":
-            page.equals("expert")||page.equals("providers")||page.equals("catalog")?"models":page.equals("workspaces")?"settings":"turn");
+            page.equals("expert")||page.equals("modelFolder")||page.equals("autoTune")||page.equals("providers")||page.equals("catalog")?"models":page.equals("workspaces")?"settings":"turn");
     }
     TextView monitorLabel(String text,int size){return label(text,size,INK,false);}
     private LinearLayout monitorCard(JSONObject model,JSONObject palette)throws Exception{
@@ -420,7 +423,7 @@ public final class Sphere extends Activity {
         scroll.post(()->scroll.scrollTo(0,y));
     }
     String color(int c){return String.format(Locale.ROOT,"#%06x",c&0xffffff);}
-    @Override protected void onResume(){super.onResume();visible=true;schedule();}
+    @Override protected void onResume(){super.onResume();visible=true;Updates.resume(this);schedule();}
     @Override protected void onPause(){visible=false;clock.removeCallbacks(poll);super.onPause();}
     @Override protected void onDestroy(){closed=true;clock.removeCallbacks(poll);worker.shutdown();super.onDestroy();}
 }

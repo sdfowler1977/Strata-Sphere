@@ -5,6 +5,10 @@ if(!(Test-Path "$Stage/aicore-stage/AndroidManifest.xml")){throw 'Supply the mat
 $Source=(Resolve-Path $Source).Path
 if(!(Test-Path "$Source/core/web_verification.rs")){throw "Use the RLLM sources with website verification support."}
 $Stage=(Resolve-Path $Stage).Path
+$pin='f63025d4a5fb2213d2f673e23abeb67208473c8e'
+if((git -C $Source rev-parse HEAD) -ne $pin -or (git -C $Source -c core.filemode=false status --porcelain -- platform/com/local/client res core)){throw 'Use the clean Strata-Sphere core snapshot pinned in android-shared.ps1.'}
+$libs=@{'arm64-v8a'='08B0E7B4FAD63D1A249055D114BCDD9A941E519875ECBCC6EB1325A30F68D209';'x86_64'='4BB52CF73DB731726B25825339F58BF6BE1D05D968BEF37B79B9579516461335'}
+foreach($abi in $libs.Keys){if((Get-FileHash "$Stage/stage/lib/$abi/libclient.so").Hash -ne $libs[$abi]){throw "Unexpected shared core for $abi. Review the core separately before updating the pin."}}
 $b=$Build
 [xml]$doc=Get-Content "$Stage/aicore-stage/AndroidManifest.xml" -Raw
 [xml]$app=Get-Content android/AndroidManifest.xml -Raw
@@ -23,14 +27,18 @@ $phone=$doc.ImportNode($app.DocumentElement.SelectSingleNode('application/activi
 $null=$phone.SetAttribute('theme',$ns,'@android:style/Theme.Material.NoActionBar')
 $null=$phone.SetAttribute('launchMode',$ns,'singleTop')
 $null=$application.AppendChild($phone)
+$null=$application.AppendChild($doc.ImportNode($app.DocumentElement.SelectSingleNode('application/provider'),$true))
 $doc.Save("$b/AndroidManifest.xml")
 New-Item -ItemType Directory -Force -Path "$b/gen","$b/res","$b/src" | Out-Null
 Copy-Item "$Source/res/*" -Destination "$b/res" -Recurse
 Copy-Item android/res/drawable/sphere.xml -Destination "$b/res/drawable/"
-Copy-Item "$Source/platform/com/local/client/*.java" -Destination "$b/src"
+Copy-Item "$Source/platform/com/local/client/*.java" -Exclude SelfUpdate.java -Destination "$b/src"
 $act="$b/src/Activity.java"
 $java=[IO.File]::ReadAllText($act)
-$java=$java.Replace('selfUpdate.update(state.optBoolean("auto_updates"),action.equals("resume"));','openSphereRoute();')
+$java=$java.Replace('selfUpdate.update(state.optBoolean("auto_updates"),action.equals("resume"));','{if(action.equals("toggle_auto_updates"))io.stratasphere.mobile.Updates.toggle(this,state.optBoolean("auto_updates"));openSphereRoute();}')
+$java=$java.Replace('JSONObject request=new JSONObject().put("op","event").put("defer_policy_commit",true)', 'if(state!=null)state.put("auto_updates",io.stratasphere.mobile.Updates.enabled(this));JSONObject request=new JSONObject().put("op","event").put("defer_policy_commit",true)')
+$java=$java.Replace('selfUpdate.resumed();','').Replace('private final SelfUpdate selfUpdate=new SelfUpdate(this);','').Replace('selfUpdate.status()','getSharedPreferences("release-updates",0).getString("status","")')
+if(!$java.Contains('Updates.enabled(this)') -or !$java.Contains('Updates.toggle(this,')){throw 'Phone settings are missing the independent updater.'}
 $java=$java.Replace('private void dispatch(String action){dispatch(action,new JSONObject());}',@'
 private boolean sphereOpened;
 private void openSphereRoute(){
@@ -59,7 +67,7 @@ foreach($res in Get-ChildItem "$Stage/aicore-stage/res" -Directory){
     $resources+=$zip
 }
 & "$Tools/aapt2.exe" link -o "$b/stage/base.apk" -I $Platform --manifest "$b/AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 35 --custom-package com.local.client -A "$Stage/pack-assets" --java "$b/gen" @resources
-$files=@('android/Sphere.java','android/Diagram.java')+@(Get-ChildItem "$b/src","$b/gen" -Filter '*.java' -Recurse|ForEach-Object FullName)
+$files=@('android/Sphere.java','android/Diagram.java','android/Updates.java')+@(Get-ChildItem "$b/src","$b/gen" -Filter '*.java' -Recurse|ForEach-Object FullName)
 & "$Jdk/bin/javac.exe" --release 8 -encoding UTF-8 -cp "$Platform;$Stage/aicore-stage/jars/*" -d "$b/classes" @files
 & "$Jdk/bin/jar.exe" --create --file "$b/classes.jar" -C "$b/classes" .
 $items=@('--lib',$Platform,'--min-api','26','--output',"$b/stage","$b/classes.jar")+@(Get-ChildItem "$Stage/aicore-stage/jars" -Filter '*.jar'|ForEach-Object FullName)
