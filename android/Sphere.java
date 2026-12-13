@@ -85,6 +85,7 @@ public final class Sphere extends Activity {
         b.setPadding(dp(15),dp(9),dp(15),dp(9));b.setMinHeight(dp(46));
         b.setBackground(panel(PANEL,10,EDGE));b.setTextColor(MINT);
         b.setOnClickListener(v->{
+            if("webSettings".equals(event.optString("op"))){go("localWeb");return;}
             if("sharedProfile".equals(event.optString("op"))){
                 Intent local=new Intent();local.setClassName(this,"com.local.client.Activity");
                 local.putExtra("sphere.page","shared");local.putExtra("sphere.url",event.optString("url"));startActivity(local);
@@ -114,9 +115,9 @@ public final class Sphere extends Activity {
         button.setOnClickListener(v->action.run());return button;
     }
     void go(String where){
-        if(where.equals("phone")||where.equals("localModels")||where.equals("localNew")){
+        if(where.equals("phone")||where.equals("localWeb")||where.equals("localModels")||where.equals("localNew")){
             Intent local=new Intent();local.setClassName(this,"com.local.client.Activity");
-            local.putExtra("sphere.page",where.equals("localModels")?"models":where.equals("localNew")?"new":"chat");
+            local.putExtra("sphere.page",where.equals("localWeb")?"web":where.equals("localModels")?"models":where.equals("localNew")?"new":"chat");
             startActivity(local);return;
         }
         if(where.startsWith("!")){submit(action(where.substring(1)),false);return;}
@@ -133,7 +134,7 @@ public final class Sphere extends Activity {
         dialog.show();
     }
     void navigation(){
-        menu("Strata-Sphere","Chat","turn","History","chats","Workspace","workspaces","Remote","hosts","App settings","app","Agent settings","agent","Strata models","models","GPUs & loading","hardware","Analytics","monitor","Phone & API chat","phone");
+        menu("Strata-Sphere","Chat","turn","History","chats","Workspace","workspaces","Remote","hosts","App settings","app","Web & browser","localWeb","Agent settings","agent","Strata models","models","GPUs & loading","hardware","Analytics","monitor","Phone & API chat","phone");
     }
     void chooseModel(){
         menu("Choose LLM","Strata models","models","Download models","catalog","Model sharing","network","Strata APIs","providers","Add API to Strata","provider","AI Core & phone models","localModels","Add API on this phone","localNew");

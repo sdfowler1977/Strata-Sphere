@@ -3,6 +3,7 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if(!(Test-Path "$Stage/aicore-stage/AndroidManifest.xml")){throw 'Supply the matching RLLM Android staging directory.'}
 $Source=(Resolve-Path $Source).Path
+if(!(Test-Path "$Source/core/web_verification.rs")){throw "Use the RLLM sources with website verification support."}
 $Stage=(Resolve-Path $Stage).Path
 $b=$Build
 [xml]$doc=Get-Content "$Stage/aicore-stage/AndroidManifest.xml" -Raw
@@ -36,7 +37,8 @@ private void openSphereRoute(){
     if(sphereOpened||state==null)return;
     sphereOpened=true;
     String destination=getIntent().getStringExtra("sphere.page");
-    if("models".equals(destination))runOnUiThread(()->dispatch("chat_models"));
+    if("web".equals(destination))getWindow().getDecorView().post(()->dispatch("web_browser"));
+    else if("models".equals(destination))runOnUiThread(()->dispatch("chat_models"));
     else if("new".equals(destination)||"shared".equals(destination))getWindow().getDecorView().post(()->dispatch("connection_configure"));
 }
 private void dispatch(String action){dispatch(action,new JSONObject());}

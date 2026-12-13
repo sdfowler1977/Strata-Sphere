@@ -358,6 +358,11 @@ fn render(state: &Json, data: &Json, error: &str, notice: &str, _elapsed: u128) 
                 "Use a different computer or review live activity.",
                 vec![("Remote", nav("hosts")), ("Analytics", nav("monitor"))],
             ));
+            a(card(
+                "Phone & API chat",
+                "Manage website verification for searches on this phone. Remote tasks use the computer's browser settings.",
+                vec![("Web & browser", op("webSettings"))],
+            ));
             "App settings"
         }
         "agent" => {

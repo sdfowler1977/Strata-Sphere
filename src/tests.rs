@@ -83,6 +83,14 @@ fn drive(
     )
 }
 #[test]
+fn app_settings_routes_to_phone_verification_without_contacting_a_server() {
+    let st = j(r#"{"peers":[{"name":"Main","uid":"pc"}],"page":"turn","selected":"pc"}"#);
+    let rendered = drive(st, r#"{"op":"nav","page":"app"}"#, Null, |_, _| panic!("local settings"));
+    assert!(rendered.string().contains("webSettings"));
+    assert!(rendered.string().contains("Web & browser"));
+}
+
+#[test]
 fn authenticated_encryption_interoperates_with_dotnet_gcm() {
     let blob =
         "000000000000000000000000cea7403d4d606b6e074ec5d3baf39d1861e610b9280d109dc9cbbacc64ec1fa4";

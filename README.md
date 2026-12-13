@@ -14,6 +14,9 @@ Watch [pairing and remote chat](https://github.com/sdfowler1977/Strata-Sphere/re
 | Chat with a shared model | ☰ → Remote → Connect directly | A reachable model endpoint |
 | Run Gemini Nano on Android | ☰ → Phone & API chat | A supported device with AICore available |
 | Chat with your provider | Phone & API chat → model selector → Add a new LLM → Configure | Your API details |
+| Handle a website check | ☰ → Web & browser → Automatic CAPTCHA handling | Your usual browser |
+
+In Phone & API chat, automatic handling is on by default. Searches try an available alternate source first. If a site still needs a human check, choose **Open in browser**, complete the check, and return to the app. It retries once. Some websites limit verification to that browser. Choose **Continue without this source** to let the agent work with other evidence. Remote Strata sessions use the server's own web tools.
 
 ## Install the APK
 
